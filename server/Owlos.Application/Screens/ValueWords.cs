@@ -23,6 +23,8 @@ public static class ValueWords
         ["ms"] = "ms",
         ["B"] = "B",
         ["s"] = "s",
+        ["ppm"] = "ppm",
+        ["ppb"] = "ppb",
     };
 
     private static readonly Dictionary<string, string[]> Bools = new()
@@ -51,6 +53,8 @@ public static class ValueWords
             case "dBm":
             case "deg":
             case "ms":
+            case "ppm":
+            case "ppb":
                 return 0;
             case "V":
                 return 2;

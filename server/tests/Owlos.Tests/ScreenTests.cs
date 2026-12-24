@@ -15,7 +15,7 @@ namespace Owlos.Tests;
 /// </summary>
 public sealed class ScreenTests
 {
-    private static readonly DateTimeOffset Noon = new(2030, 1, 1, 12, 0, 0, TimeSpan.Zero);
+    internal static readonly DateTimeOffset Noon = new(2030, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
     // -- the frame (ViewOwl's palette + LZ4, 0x03) ---------------------------------------------
 
@@ -116,6 +116,23 @@ public sealed class ScreenTests
     }
 
     [Fact]
+    public void A_frame_s_png_holds_the_frame_s_pixels_exactly()
+    {
+        ScreenFrame f = Harness.Painter.Paint(Picture(320, 240, round: false, mono: false));
+        ushort[] pixels = FrameCodec.Decode(f.Bytes, 320 * 240);
+
+        (int Width, int Height, byte[] Rgb)? png = ScreenPng.Read(Harness.Painter.Png(f));
+
+        Assert.NotNull(png);
+        Assert.Equal((320, 240), (png.Value.Width, png.Value.Height));
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            (byte r, byte g, byte b) = Rgb565.Rgb(pixels[i]);
+            Assert.Equal((r, g, b), (png.Value.Rgb[i * 3], png.Value.Rgb[i * 3 + 1], png.Value.Rgb[i * 3 + 2]));
+        }
+    }
+
+    [Fact]
     public void A_one_colour_display_gets_pixels_lit_or_dark_and_nothing_between()
     {
         ScreenFrame f = Harness.Painter.Paint(Picture(128, 64, round: false, mono: true));
@@ -127,29 +144,32 @@ public sealed class ScreenTests
     }
 
     [Fact]
-    public void A_round_display_s_corners_are_the_background()
+    public void Nothing_is_drawn_past_a_round_glass()
     {
         ScreenFrame f = Harness.Painter.Paint(Picture(240, 240, round: true, mono: false));
         ushort[] pixels = FrameCodec.Decode(f.Bytes, 240 * 240);
-        ushort back = Rgb565.Of(0x0b, 0x0d, 0x10);
 
-        Assert.Equal(back, pixels[0]);
-        Assert.Equal(back, pixels[239]);
-        Assert.Equal(back, pixels[239 * 240]);
-        Assert.Equal(back, pixels[^1]);
+        Assert.Equal(0, pixels[0]);
+        Assert.Equal(0, pixels[239]);
+        Assert.Equal(0, pixels[239 * 240]);
+        Assert.Equal(0, pixels[^1]);
+        Assert.NotEqual(0, pixels[120 * 240 + 120]);
     }
 
     [Fact]
     public void The_clock_keeps_its_size_and_place_whatever_its_figures()
     {
-        // In a face whose 1 is narrower than its other figures, set down as they come, 11:11 is drawn larger than
-        // 20:48 and the date under it moves. Every figure stands in a cell of one width, so the date stays put.
-        List<(int Top, int Bottom)> narrow = Bands(Clock(new DateTimeOffset(2030, 1, 1, 11, 11, 0, TimeSpan.Zero)), 128);
-        List<(int Top, int Bottom)> wide = Bands(Clock(new DateTimeOffset(2030, 1, 1, 20, 48, 0, TimeSpan.Zero)), 128);
+        // In a face whose 1 is narrower than its other figures, set down as they come, 11:11 is drawn narrower
+        // than 20:48 and moves to stay in the middle. Every figure stands in a cell of one width, so the two
+        // pictures differ in the time's rows only, and only where the figures themselves are.
+        ushort[] narrow = Clock(new DateTimeOffset(2030, 1, 1, 11, 11, 0, TimeSpan.Zero));
+        ushort[] wide = Clock(new DateTimeOffset(2030, 1, 1, 20, 48, 0, TimeSpan.Zero));
+        (int Top, int Bottom) time = Differing(narrow, wide, 128);
+        (int Top, int Bottom) none = Differing(Clock(new DateTimeOffset(2030, 1, 1, 20, 48, 10, TimeSpan.Zero)), wide, 128);
 
-        Assert.Equal(2, wide.Count);
-        Assert.Equal(2, narrow.Count);
-        Assert.Equal(wide[1], narrow[1]);
+        Assert.True(time.Top > 0 && time.Bottom < 50, $"the time's rows {time.Top} to {time.Bottom}");
+        Assert.True(time.Bottom - time.Top < 30, "one band of figures");
+        Assert.Equal((-1, -1), none);
     }
 
     private static ushort[] Clock(DateTimeOffset now)
@@ -159,26 +179,21 @@ public sealed class ScreenTests
         return FrameCodec.Decode(f.Bytes, 128 * 64);
     }
 
-    /// <summary>The bands of rows with lit pixels, top to bottom: on a clock, the time and the date.</summary>
-    private static List<(int Top, int Bottom)> Bands(ushort[] pixels, int width)
+    /// <summary>The first and the last row where two pictures differ; (-1, -1) when they are the same.</summary>
+    private static (int Top, int Bottom) Differing(ushort[] a, ushort[] b, int width)
     {
-        List<(int Top, int Bottom)> bands = new List<(int Top, int Bottom)>();
         int top = -1;
-        for (int row = 0; row <= pixels.Length / width; row++)
+        int bottom = -1;
+        for (int row = 0; row < a.Length / width; row++)
         {
-            bool lit = row < pixels.Length / width && pixels.AsSpan(row * width, width).Contains((ushort)0xFFFF);
-            if (lit && top < 0)
+            if (!a.AsSpan(row * width, width).SequenceEqual(b.AsSpan(row * width, width)))
             {
-                top = row;
-            }
-            else if (!lit && top >= 0)
-            {
-                bands.Add((top, row - 1));
-                top = -1;
+                top = top < 0 ? row : top;
+                bottom = row;
             }
         }
 
-        return bands;
+        return (top, bottom);
     }
 
     /// <summary>A screen of one of each: a value with its day, a gauge, a switch, a graph.</summary>
@@ -204,31 +219,13 @@ public sealed class ScreenTests
     // -- the words and the marks ---------------------------------------------------------------
 
     [Fact]
-    public void A_graph_s_numbers_go_in_steps_a_person_reads_at_once()
-    {
-        Assert.Equal(new[] { 20.0, 21, 22, 23 }, Ticks.Numbers(20.1, 22.6, 4));
-        Assert.Equal(new[] { 0, 0.25, 0.5, 0.75, 1 }, Ticks.Numbers(0, 1, 4));
-        Assert.Equal(2, Ticks.DecimalsOf(0.25));
-        Assert.Equal(1, Ticks.DecimalsOf(2.5));
-        Assert.Equal(0, Ticks.DecimalsOf(5));
-    }
-
-    [Fact]
-    public void A_graph_s_times_fall_on_whole_hours_of_the_display_s_own_clock()
-    {
-        TimeZoneInfo plusOne = TimeZoneInfo.CreateCustomTimeZone("Plus one", TimeSpan.FromHours(1), "Plus one", "Plus one");
-        IReadOnlyList<(DateTimeOffset At, string Words)> ticks = Ticks.Times(Noon.AddHours(-24), Noon, 4, plusOne);
-
-        Assert.Equal(new[] { "18:00", "00:00", "06:00", "12:00" }, ticks.Select(t => t.Words));
-        Assert.Equal(new DateTimeOffset(2029, 12, 31, 17, 0, 0, TimeSpan.Zero), ticks[0].At.ToUniversalTime());
-    }
-
-    [Fact]
     public void Values_are_written_as_the_panel_writes_them()
     {
         Assert.Equal("21.5", ValueWords.Number("21.456", "C"));
         Assert.Equal("°C", ValueWords.Unit("C"));
         Assert.Equal("1,013", ValueWords.Number("1013.4", "hPa"));
+        Assert.Equal("612 ppm", ValueWords.Number("612.4", "ppm") + " " + ValueWords.Unit("ppm"));    // a CCS811 counts whole
+        Assert.Equal("0.10", ValueWords.Number("0.1", "V"));
         Assert.Equal(new[] { "Motion", "No motion" }, ValueWords.BoolWords("motion"));
         Assert.Equal(new[] { "Yes", "No" }, ValueWords.BoolWords("rain"));
         Assert.Equal("5 min ago", ValueWords.Ago(Noon.AddMinutes(-5), Noon));
@@ -256,10 +253,10 @@ public sealed class ScreenTests
 
     // -- what a display shows ------------------------------------------------------------------
 
-    private sealed record Rig(Harness H, Authed Me, Thing Thing);
+    internal sealed record Rig(Harness H, Authed Me, Thing Thing);
 
     /// <summary>A person, a controller that reported its air and its lamp, wired with an OLED of the given height.</summary>
-    private static async Task<Rig> Ready(int height = 64)
+    internal static async Task<Rig> Ready(int height = 64)
     {
         Harness h = new Harness();
         (User _, string token) = await h.Person();
@@ -273,14 +270,14 @@ public sealed class ScreenTests
         return new Rig(h, me, (await h.Things.ById(t.Thing.Id))!);
     }
 
-    private static WiringRequest OledWiring(int height = 64) => new("esp32", new[]
+    internal static WiringRequest OledWiring(int height = 64) => new("esp32", new[]
     {
         new DeviceRequest("dht1", "dht", "Hall air", "own", new Dictionary<string, int> { ["data"] = 4 }, null),
         new DeviceRequest("oled1", "ssd1306", "Hall screen", "own", new Dictionary<string, int> { ["sda"] = 21, ["scl"] = 22 },
                           new Dictionary<string, int> { ["height"] = height }),
     });
 
-    private static async Task<Guid> Dashboard(Rig rig, params TileRequest[] tiles)
+    internal static async Task<Guid> Dashboard(Rig rig, params TileRequest[] tiles)
     {
         Result<DashboardView> made = await new AddDashboard(rig.H.A, rig.H.Dashboards).Handle(rig.Me, new NewDashboardRequest("Hall"));
         Result<DashboardView> saved = await new SaveDashboard(rig.H.A, rig.H.Dashboards, rig.H.ThingsOptions)

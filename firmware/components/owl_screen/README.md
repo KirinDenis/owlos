@@ -1,17 +1,21 @@
 # owl_screen
 
-A dashboard the controller draws on its own display (docs/ARCHITECTURE.md,
-section 11.2), tile for tile as the server draws it in
-`server/Owlos.Render` (`ScreenArt`, `TileArt`, `TileSizes`, `Letters`,
-`Ticks`). Plain C over `owl_gfx`, with no hardware in it: the board, the PC
-preview (`firmware/pc`, `owlpreview`) and the panel's twin of the screen
-build these same files, so the three always show the same picture.
+A dashboard as a display shows it (docs/ARCHITECTURE.md, section 11.2), in
+the look of OWLOS Air Quality UI and Flight Radar: dark glass with a grid and
+stars, chamfered plates with lit corners, the radar's HUD gauge, smooth
+monotone graphs, and Cascadia figures standing on the golden line. Plain C
+over `owl_gfx`, with no hardware in it. The board, the PC preview
+(`firmware/pc`, `owlpreview`) and the server (`server/native`, the
+`owlscreen` library its painter calls) all build these same files, so a
+display shows the same picture whether its controller draws it or the server
+does.
 
 ## The model
 
 `owl_picture` is the server's `ScreenPicture`: the display's size, whether
-it is round or one colour, the dashboard's grid of columns by rows, its tiles,
-and the time on the display's own clock. Each `owl_tile` is the server's
+it is round or one colour, the dashboard's name and grid of columns by rows,
+its tiles, the time on the display's own clock and its offset from UTC, and
+whether its controller is online. Each `owl_tile` is the server's
 `PictureTile`, its words already made (`"21.6"`, `"°C"`,
 `"Day 20.1 to 22.5 °C"`), so the drawing only lays them out: the value's
 words come from where the value is known, the controller's own values from
@@ -30,40 +34,47 @@ for (int y0 = 0; y0 < h; y0 += ROWS) {
 
 ## What it draws
 
-The six kinds of tile of `server/Owlos.Domain/TileKind.cs`: a value (its
-number or words big, the day under it, the day's range at its foot), a
-gauge, a graph with its axes, a switch, a text and the clock. The look of a
-value as it stands is one colour, one meaning, as on the server: live, stale
-(dimmed, its age beside the label), waiting (the foot says so) and missing
-(the foot says why).
+- **The glass**: a gradient, a grid every 16 pixels, a vignette and a few
+  stars, in one of two inks, ARCTIC (the house blue) and NIGHT, and a third
+  for one-colour displays, lit lines on black.
+- **The band** at the top of a screen big enough for it: the dashboard's
+  name, a hatch, and ONLINE or OFFLINE with its dot.
+- **The six kinds of tile** of `server/Owlos.Domain/TileKind.cs`, each on
+  its plate: a value (its number big on the golden line, its unit beside it,
+  the day under it, the day's range at its foot), a gauge (the radar's HUD:
+  bezel, ticks, an arc with a glowing head), a graph (its scale, its hours
+  on the display's clock, its peak ringed, NOW at its end), a switch, a text
+  and the clock with its date and zone.
+- **The look of a value as it stands**, one colour, one meaning: live, stale
+  (dimmed, its age beside the name), waiting and missing (the foot says
+  why), and pending on a controller that has just started.
+
+A history runs from its span before its end to its end; its points are at
+seconds from its start. A tile's `late_s` says how far before now that end
+is: a controller that has its history in whole steps from the server keeps
+the span the last hours up to now, so the steps since stand empty at the
+right, and the points older than the span are not drawn. The server draws
+its own pictures with `late_s` 0.
+
+Every figure is one width, and a tile's number takes its size from a
+reference ("88.8"), not from its own figures, so a value keeps its size and
+its place while it changes, and the tiles of one screen take one size.
+
+A gauge's ring may be bigger than its plate: it passes the plate's bottom
+edge, through a gap left open in that edge, into the rows free under the tile.
 
 A round display keeps the grid in the square inside its circle, but a screen
-of one tile takes nearly the whole face with its words on the middle line, as
-on a watch. A one-colour display draws no tile surfaces; its letters are
-still the smooth ones for now, where the server's are hard.
-
-## How it matches the server
-
-- **The same numbers.** Every size, gap and step is the server's formula,
-  rounded as the server rounds: `rintf`, a half to the even neighbour, as C#'s
-  `MathF.Round` (`roundf` takes it away from nought, and 8.5 came out 9 where
-  the server has 8).
-- **The same letters at the sizes there are.** The fonts are the server's
-  faces baked at every size a tile's small words come in, and its values a
-  step of about a tenth apart (`owl_gfx/README.md`). A size is the biggest
-  baked one up to a twentieth over the server's; a value that would not fit
-  its room takes the next smaller.
-- **Checked against the server's own picture.** `owlpreview` draws the
-  panel demo's Home dashboard with made-up values like the demo's, to set
-  beside the server's PNG of the same dashboard
-  (`/api/things/{id}/screens/{device}/picture.png`).
+of one tile takes nearly the whole face, as on a watch; outside the circle
+is black, its edge smooth.
 
 ## Files
 
-| File         | What it is                                                       |
-|--------------|------------------------------------------------------------------|
-| `screen.c`   | the grid on the display, the shared sizes, the round glass      |
-| `tiles.c`    | the six kinds of tile, the label and foot lines, the history     |
-| `letters.c`  | a face at a size, widths, a text cut or wrapped, set on its line |
-| `shapes.c`   | the rounded box, the arc, the line through points, the band      |
-| `words.c`    | numbers with their thousands, units, ticks, times and dates      |
+| File       | What it is                                                              |
+|------------|-------------------------------------------------------------------------|
+| `screen.c` | the grid on the display, the band, the round glass                      |
+| `tiles.c`  | the six kinds of tile, their name and foot lines                        |
+| `look.c`   | the inks, the glass, the chamfered plates                               |
+| `type.c`   | the faces: MICRO's words, the figures on their line, a face that fits   |
+| `hud.c`    | the gauge: bezel, ticks, track and arc                                  |
+| `plot.c`   | a history: its monotone line, its band, its columns, its now            |
+| `words.c`  | numbers with their thousands, units, ticks, times and dates             |

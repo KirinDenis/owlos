@@ -1,7 +1,7 @@
 namespace Owlos.Application;
 
-/// <summary>GET /api/catalog: the chips and the drivers the server knows - what the wiring form offers.</summary>
-public sealed record CatalogView(IReadOnlyList<ChipView> Chips, IReadOnlyList<CatalogDriver> Drivers)
+/// <summary>GET /api/catalog: the chips, the drivers and the boards the server knows - what the wiring form offers.</summary>
+public sealed record CatalogView(IReadOnlyList<ChipView> Chips, IReadOnlyList<CatalogDriver> Drivers, IReadOnlyList<CatalogBoard> Boards)
 {
     public static CatalogView Of(Catalog catalog)
     {
@@ -24,7 +24,7 @@ public sealed record CatalogView(IReadOnlyList<ChipView> Chips, IReadOnlyList<Ca
             chips.Add(new ChipView(c.Id, c.Title, c.Partner, pins, c.I2c));
         }
 
-        return new CatalogView(chips, catalog.Drivers);
+        return new CatalogView(chips, catalog.Drivers, catalog.Boards);
     }
 
     /// <summary>The notes of a pin as one sentence each, or null when it has none.</summary>

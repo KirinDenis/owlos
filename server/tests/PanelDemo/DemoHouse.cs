@@ -1,4 +1,5 @@
 using Owlos.Application;
+using Owlos.Infrastructure;
 
 namespace Owlos.PanelDemo;
 
@@ -6,7 +7,8 @@ namespace Owlos.PanelDemo;
 /// The demo's house: a kitchen that is the gateway of the balcony (ESP-NOW),
 /// a living room with a little screen on the same I2C bus as its sensor, a
 /// greenhouse with an Arduino on a UART whose soil probe does not answer, a
-/// garage that is off at night, and a workshop added but never connected.
+/// garage that is off at night, a workshop added but never connected, and a
+/// bedroom with an OWLOS Air Quality board, wired as the panel's Board picks it.
 /// </summary>
 public static class DemoHouse
 {
@@ -46,7 +48,11 @@ public static class DemoHouse
             Own("panel", "ili9486", "Hall panel", Pins(("sclk", 18), ("mosi", 23), ("cs", 5), ("dc", 2), ("rst", 4), ("bl", 15)), Options()),
             Own("round", "gc9a01", "Door clock", Pins(("sclk", 18), ("mosi", 23), ("cs", 13), ("dc", 12), ("rst", 14)), Options()),
         }),
+        new("bedroom", "Bedroom", "esp32", "OWLOS Air Quality", 0x18, -61, null, DemoStory.Steady, 20.5, Known("air_quality")),
     };
+
+    /// <summary>The controller whose firmware was built with its screen: it draws that display itself.</summary>
+    public const string BuiltWithItsScreen = "bedroom";
 
     /// <summary>The device whose sensor does not answer (its state is no_answer): the panel's fault.</summary>
     public const string Silent = "greenhouse.soil";
@@ -56,6 +62,10 @@ public static class DemoHouse
 
     private static DeviceRequest OnPartner(string id, string driver, string title, Dictionary<string, int> pins, Dictionary<string, int> options) =>
         new(id, driver, title, "partner", pins, options);
+
+    /// <summary>The wiring of a board OWLOS knows (catalog/boards.json), the same the panel's Board fills in.</summary>
+    private static IReadOnlyList<DeviceRequest> Known(string board) =>
+        CatalogFiles.Beside().Board(board)?.Devices ?? throw new InvalidOperationException($"the catalog has no board '{board}'");
 
     private static Dictionary<string, int> Pins(params (string Role, int Gpio)[] pins) => pins.ToDictionary(p => p.Role, p => p.Gpio);
 

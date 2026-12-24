@@ -6,6 +6,13 @@ rem   BUILD.BAT all             for every chip, one after another
 rem   BUILD.BAT esp32 COM5      build, write it to the board on COM5, then show its log (Ctrl+] ends it)
 rem Each chip has its own build folder and sdkconfig (build_esp32 ...), so another chip rebuilds nothing.
 rem A build that comes right is copied for the panel to flash: server/web/firmware/CHIP/, with manifest.json.
+rem   set OWL_BUILT=FOLDER      then BUILD.BAT: a firmware that draws its screens itself. FOLDER holds
+rem                             built_screens.h, the server's GET /api/things/{id}/screens/build.h; such a
+rem                             firmware is one controller's, so it builds in build_CHIP_built and is never
+rem                             copied for the panel.
+rem                             A built_id.h beside it names the server's build in the firmware's version.
+rem   set OWL_BDIR=FOLDER       builds there, an absolute folder, not in build_CHIP: the OWLOS server's
+rem                             own builds, a folder per chip (server/README.md, Firmware).
 setlocal
 set CHIP=%~1
 set PORT=%~2
@@ -29,6 +36,10 @@ if "%KNOWN%"=="" (
   exit /b 1
 )
 set BDIR=build_%CHIP%
+if not "%OWL_BUILT%"=="" set BDIR=build_%CHIP%_built
+set "SDK=%~dp0%BDIR%\sdkconfig"
+if not "%OWL_BDIR%"=="" set "BDIR=%OWL_BDIR%"
+if not "%OWL_BDIR%"=="" set "SDK=%OWL_BDIR%\sdkconfig"
 
 if "%IDF_PATH%"=="" set "IDF_PATH=%USERPROFILE%\esp\v5.5\esp-idf"
 if "%IDF_TOOLS_PATH%"=="" set "IDF_TOOLS_PATH=%USERPROFILE%\.espressif"
@@ -52,7 +63,7 @@ if exist "%BDIR%\CMakeCache.txt" (
     rmdir /s /q "%BDIR%"
   )
 )
-set ARGS=-B %BDIR% "-DSDKCONFIG=%~dp0%BDIR%\sdkconfig" -DIDF_TARGET=%CHIP%
+set ARGS=-B "%BDIR%" "-DSDKCONFIG=%SDK%" -DIDF_TARGET=%CHIP% "-DOWL_BUILT=%OWL_BUILT%"
 rem a build that fails must not leave the last one behind, to be copied and flashed as if it were new.
 rem ninja knows the image by its stamp, not by the file: without the stamp it makes the image again
 rem from the program, so a build with nothing changed comes right too
@@ -63,6 +74,10 @@ if errorlevel 1 (
   echo the build for %CHIP% did not come right
   exit /b 1
 )
-dotnet run --project "%~dp0..\server\tools\FirmwarePack" -- %CHIP% "%~dp0%BDIR%"
-if errorlevel 1 exit /b 1
+if not "%OWL_BUILT%"=="" (
+  echo built with the screens of %OWL_BUILT%: %BDIR%\owlos.bin, not copied for the panel
+) else (
+  dotnet run --project "%~dp0..\server\tools\FirmwarePack" -- %CHIP% "%~dp0%BDIR%"
+  if errorlevel 1 exit /b 1
+)
 if not "%PORT%"=="" idf.py %ARGS% -p %PORT% flash monitor

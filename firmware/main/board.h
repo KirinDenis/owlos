@@ -20,6 +20,8 @@ bool store_wifi_get(char ssid[33], char pass[65]);
 bool store_wifi_set(const char *ssid, const char *pass);
 size_t store_wiring_get(uint8_t *buf, size_t cap);       // its length; 0: none kept
 bool store_wiring_set(const uint8_t *bytes, size_t len);
+size_t store_screen_get(int screen, uint8_t *buf, size_t cap);  // the settings of a built screen; 0: none kept
+bool store_screen_set(int screen, const uint8_t *bytes, size_t len);
 void store_forget(void);                                 // the setup line, the WiFi and the wiring
 
 /* net.c - the WiFi as a station, and one UDP socket to the server */
@@ -58,6 +60,7 @@ void devices_start(owl_node *n);
 void devices_stop(owl_node *n);
 void devices_tick(owl_node *n, uint64_t now, bool online);      // online: in a session with the server
 void devices_wish(owl_node *n, int value);
+int32_t devices_age(int device, uint64_t now);           // seconds since its last reading; -1 none yet; 0 one that reads nothing
 
 /* devices.c - the PWM (LEDC) channels: a timer per frequency, shared; the displays' backlights take theirs too */
 int pwm_take(int gpio, int hz, int bits, bool invert);  // its channel; -1 when none is left or the pin cannot
@@ -71,3 +74,12 @@ bool screens_frame_begin(owl_node *n, uint8_t device, uint32_t *pixels);
 void screens_frame_pixels(uint8_t device, const uint16_t *px, size_t n);
 void screens_frame_end(uint8_t device, bool kept);
 void screens_brightness(int device, int level);         // 0..100
+
+/* the screens this firmware draws itself (built.c): none in a firmware built without them */
+void built_start(owl_link *l);                          // before the link starts: HELLO names them
+void built_wiring(owl_node *n, owl_link *l);            // after screens_start: their displays draw themselves
+uint8_t built_settings(uint8_t device, const uint8_t *bytes, size_t len);   // the link's screen hook
+uint8_t built_values(const owl_link *l, uint8_t device, const uint8_t *bytes, size_t len, uint64_t now);   // its values hook
+uint8_t built_histories(uint8_t device, const uint8_t *bytes, size_t len);  // its histories hook
+void built_frame(uint8_t device);                       // a frame from the server came: it draws that display
+void built_tick(owl_node *n, const owl_link *l, uint64_t now);

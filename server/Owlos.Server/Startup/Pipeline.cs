@@ -51,6 +51,7 @@ public static class Pipeline
         ThingEndpoints.Map(app);
         DashboardEndpoints.Map(app);
         ScreenEndpoints.Map(app);
+        FirmwareEndpoints.Map(app);
         DeviceEndpoints.Map(app);
         CatalogEndpoints.Map(app);
         LiveEndpoints.Map(app);

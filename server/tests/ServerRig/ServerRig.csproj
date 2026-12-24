@@ -15,7 +15,7 @@
     <ProjectReference Include="..\..\Owlos.Infrastructure\Owlos.Infrastructure.csproj" />
     <!-- A board over UDP (BoardClient), for the gateway's checks. -->
     <ProjectReference Include="..\FakeBoard\FakeBoard.csproj" />
-    <!-- SkiaSharp, to read a display's PNG for the PC board's check (firmware/pc). -->
+    <!-- ScreenPng, to read a display's PNG for the PC board's check (firmware/pc). -->
     <ProjectReference Include="..\..\Owlos.Render\Owlos.Render.csproj" />
   </ItemGroup>
 

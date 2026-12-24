@@ -1,5 +1,6 @@
 // The catalog (GET /api/catalog, catalog/*.json): the chips a controller can
-// be and their pins, the drivers and what each needs. Read once per page.
+// be and their pins, the drivers and what each needs, the boards OWLOS knows
+// with their wirings. Read once per page.
 
 import { api } from "./api.js";
 
@@ -16,11 +17,14 @@ export function catalog() {
 function index(c) {
   const chips = new Map(c.chips.map((x) => [x.id, x]));
   const drivers = new Map(c.drivers.map((d) => [d.id, d]));
+  const boards = new Map(c.boards.map((b) => [b.id, b]));
   return {
     chips: c.chips,
     drivers: c.drivers,
+    boards: c.boards,
     chip: (id) => chips.get(id),
     driver: (id) => drivers.get(id),
+    board: (id) => boards.get(id),
     /** A pin's name on its chip ("GPIO 4", "A0"); the number when the chip is not known. */
     pinName(chipId, gpio) {
       const chip = chips.get(chipId);

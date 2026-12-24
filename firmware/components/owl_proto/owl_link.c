@@ -165,7 +165,7 @@ static void send_hello(owl_link *l, uint64_t now)
     l->hello_count++;
     l->hello_declaration = owl_values_declaration_crc(l->values);
 
-    uint8_t body[160];
+    uint8_t body[224];
     owl_w w;
     owl_w_init(&w, body, sizeof body);
     owl_w_u32(&w, l->boot);
@@ -178,6 +178,15 @@ static void send_hello(owl_link *l, uint64_t now)
     owl_w_u32(&w, l->wiring_crc);
     owl_w_u32(&w, l->hello_declaration);
     owl_w_u16(&w, (uint16_t)(max_body(l) + OWL_HEADER + OWL_TAG));
+    if (l->built_count > 0) {
+        // the screens it draws itself (docs/PROTOCOL.md 8): a firmware with none says nothing here
+        int count = l->built_count > OWL_MAX_DISPLAYS ? OWL_MAX_DISPLAYS : l->built_count;
+        owl_w_u8(&w, (uint8_t)count);
+        for (int i = 0; i < count; i++) {
+            owl_w_str8(&w, l->built_device[i]);
+            owl_w_u32(&w, l->built_key[i]);
+        }
+    }
 
     uint8_t prefix[OWL_HELLO_PREFIX];
     prefix[0] = OWL_VERSION;
@@ -615,24 +624,32 @@ static void on_start(owl_link *l, const owl_header *h, owl_r *r)
     uint32_t crc = owl_r_u32(r);
     uint16_t chunk = owl_r_u16(r);
     uint16_t chunks = owl_r_u16(r);
-    if (r->bad || (kind != OWL_KIND_WIRING && kind != OWL_KIND_FRAME)) {
+    if (r->bad || kind < OWL_KIND_WIRING || kind > OWL_KIND_HISTORIES) {
         return;
     }
 
     uint8_t status = OWL_START_SEND;
-    int shown = kind == OWL_KIND_FRAME ? display_index(l, device) : -1;
+    int shown = kind == OWL_KIND_WIRING ? -1 : display_index(l, device);
+    // a screen's values and histories are news for what it shows: never what it has
+    const bool news = kind == OWL_KIND_VALUES || kind == OWL_KIND_HISTORIES;
     if (kind == OWL_KIND_WIRING && l->wiring_bytes_crc != 0 && l->wiring_bytes_crc == crc) {
         status = OWL_START_HAVE;
-    } else if (shown >= 0 && l->display_crc[shown] != 0 && l->display_crc[shown] == crc) {
+    } else if (!news && shown >= 0 && l->display_crc[shown] != 0 && l->display_crc[shown] == crc) {
         status = OWL_START_HAVE;
     } else if (kind == OWL_KIND_WIRING && size > OWL_WIRING_MAX) {
         status = OWL_START_TOO_BIG;
-    } else if (kind == OWL_KIND_FRAME && shown < 0) {
+    } else if (kind != OWL_KIND_WIRING && shown < 0) {
         status = OWL_START_TOO_BIG;             // not one of its displays
+    } else if (kind == OWL_KIND_SCREEN && (size > OWL_SCREEN_SETTINGS_MAX || !l->hooks.screen)) {
+        status = OWL_START_TOO_BIG;             // more than it takes, or a firmware that draws no screen itself
+    } else if (kind == OWL_KIND_VALUES && (size > OWL_SCREEN_VALUES_MAX || !l->hooks.screen_values)) {
+        status = OWL_START_TOO_BIG;
+    } else if (kind == OWL_KIND_HISTORIES && (size > OWL_SCREEN_HISTORIES_MAX || !l->hooks.screen_histories)) {
+        status = OWL_START_TOO_BIG;
     } else {
         // a START again (its ACK was lost) begins the same transfer again: no DATA came before its ACK
         transfer_cancel(l);
-        size_t need = kind == OWL_KIND_WIRING ? (size > 0 ? size : 1) : OWL_FRAME_WORK;
+        size_t need = kind == OWL_KIND_FRAME ? OWL_FRAME_WORK : (size > 0 ? size : 1);
         l->tr_bytes = (uint8_t *)malloc(need);
         uint32_t pixels = 0;
         if (l->tr_bytes == NULL) {
@@ -677,7 +694,7 @@ static void on_data(owl_link *l, const owl_header *h, owl_r *r)
         uint32_t length = l->tr_size - at < l->tr_chunk ? l->tr_size - at : l->tr_chunk;
         if (at < l->tr_size && len == length) {
             l->tr_running = owl_crc32(l->tr_running, bytes, len);
-            if (l->tr_kind == OWL_KIND_WIRING) {
+            if (l->tr_kind != OWL_KIND_FRAME) {
                 memcpy(l->tr_bytes + at, bytes, len);
             } else if (l->tr_frame_good) {
                 l->tr_frame_good = owl_frame_feed(&l->frame, bytes, len);
@@ -713,6 +730,18 @@ static void on_done(owl_link *l, const owl_header *h, owl_r *r)
                 l->wiring_bytes_crc = l->tr_crc;
                 l->wirings++;
             }
+        } else if (l->tr_kind == OWL_KIND_SCREEN) {
+            result = l->hooks.screen ? l->hooks.screen(l->hooks.ctx, l->tr_device, l->tr_bytes, l->tr_size, l->tr_crc) : OWL_DONE_UNUSABLE;
+            int shown = display_index(l, l->tr_device);
+            if (result == OWL_DONE_KEPT && shown >= 0) {
+                l->display_crc[shown] = l->tr_crc;
+                l->screens++;
+            }
+        } else if (l->tr_kind == OWL_KIND_VALUES) {
+            result = l->hooks.screen_values ? l->hooks.screen_values(l->hooks.ctx, l->tr_device, l->tr_bytes, l->tr_size) : OWL_DONE_UNUSABLE;
+        } else if (l->tr_kind == OWL_KIND_HISTORIES) {
+            result = l->hooks.screen_histories ? l->hooks.screen_histories(l->hooks.ctx, l->tr_device, l->tr_bytes, l->tr_size)
+                                               : OWL_DONE_UNUSABLE;
         } else {
             result = l->tr_frame_good && owl_frame_end(&l->frame) ? OWL_DONE_KEPT : OWL_DONE_UNUSABLE;
         }
@@ -874,6 +903,14 @@ void owl_link_displays(owl_link *l, const uint8_t *devices, int count)
     for (int i = 0; i < l->display_count; i++) {
         l->display_device[i] = devices[i];
         l->display_crc[i] = 0;
+    }
+}
+
+void owl_link_display_shows(owl_link *l, uint8_t device, uint32_t crc)
+{
+    int shown = display_index(l, device);
+    if (shown >= 0) {
+        l->display_crc[shown] = crc;
     }
 }
 

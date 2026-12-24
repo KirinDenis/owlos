@@ -677,3 +677,143 @@ GFX_HOT void gfx_poly(canvas_t *cv, const float *xy, int n, uint32_t c, int a)
     if (n < 3 || n > 12) return;
     convex(cv, xy, n, c, a);
 }
+
+/* --- the annular sector, the stuff the round HUDs are made of: OWLOS Air Quality UI's core/gfx.c (MIT, the
+ * same author), the canvas's own width for the build's, its sines from sinf: no table, as it needs few --- */
+
+void gfx_sincos(float deg, float *s, float *c)
+{
+    const float r = deg * (3.14159265f / 180.0f);
+    *s = sinf(r);
+    *c = cosf(r);
+}
+
+// angle of (dx, dy) in degrees, 0 = up, clockwise, 0..360. polynomial atan, ~0.01 degree
+static inline float deg_of(float dx, float dy)
+{
+    float x = -dy, y = dx;                                   // atan2(y, x) measured from up
+    float ax = fabsf(x), ay = fabsf(y);
+    float mx = ax > ay ? ax : ay, mn = ax > ay ? ay : ax;
+    if (mx < 1e-6f) return 0.0f;
+    float t = mn / mx, s = t * t;
+    float r = ((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s * t + t;
+    if (ay > ax) r = 1.57079637f - r;
+    if (x < 0.0f) r = 3.14159274f - r;
+    if (y < 0.0f) r = -r;
+    float d = r * 57.2957795f;
+    return d < 0.0f ? d + 360.0f : d;
+}
+
+GFX_HOT void gfx_sector(canvas_t *cv, float cx, float cy, float r0, float r1, float d0, float d1,
+                        uint32_t c, int a, const sector_fx_t *fx)
+{
+    if (a <= 0 || r1 <= 0.0f) return;
+    if (r0 < 0.0f) r0 = 0.0f;
+    float span = d1 - d0;
+    if (span <= 0.0f) return;
+    int full = span >= 360.0f;
+    d0 = fmodf(d0, 360.0f);
+    if (d0 < 0.0f) d0 += 360.0f;
+    const float ro = r1 + 1.0f, ri = r0 - 1.0f;
+    const float k = 3.14159265f / 180.0f;
+    if (!gfx_touches(cv, (int)floorf(cy - ro) - 1, (int)ceilf(cy + ro) + 1)) return;
+    /* only the box the arc can be in: its two ends at both radii, and the four compass points
+     * that lie inside its span. a short arc on a big ring is then a few rows, not the ring.
+     * half a circle or more covers most of the ring's box anyway: not worth the sums */
+    float bx0 = cx - ro, bx1 = cx + ro, by0 = cy - ro, by1 = cy + ro;
+    if (!full && span < 180.0f) {
+        float s0, c0, s1, c1;
+        gfx_sincos(d0, &s0, &c0);
+        gfx_sincos(d0 + span, &s1, &c1);
+        float px[4] = { s0 * ro, s1 * ro, s0 * ri, s1 * ri };
+        float py[4] = { -c0 * ro, -c1 * ro, -c0 * ri, -c1 * ri };
+        float mnx = 0, mxx = 0, mny = 0, mxy = 0;
+        for (int i = 0; i < 4; i++) {
+            if (i == 0 || px[i] < mnx) mnx = px[i];
+            if (i == 0 || px[i] > mxx) mxx = px[i];
+            if (i == 0 || py[i] < mny) mny = py[i];
+            if (i == 0 || py[i] > mxy) mxy = py[i];
+        }
+        for (int q = 0; q < 4; q++) {                            // 0 up, 90 right, 180 down, 270 left
+            float rel = (float)(q * 90) - d0;
+            if (rel < 0.0f) rel += 360.0f;
+            if (rel > span) continue;
+            if (q == 0) mny = -ro;
+            if (q == 1) mxx = ro;
+            if (q == 2) mxy = ro;
+            if (q == 3) mnx = -ro;
+        }
+        bx0 = cx + mnx - 1.0f; bx1 = cx + mxx + 1.0f; by0 = cy + mny - 1.0f; by1 = cy + mxy + 1.0f;
+    }
+    int ya = (int)floorf(by0), yb = (int)ceilf(by1);
+    if (!clip_rows(cv, &ya, &yb)) return;
+    const float fade = fx ? fx->fade : 0.0f;
+    const int add = fx && fx->add, dashes = fx ? fx->dashes : 0;
+    const float dash_deg = dashes > 0 ? 360.0f / (float)dashes : 0.0f;
+    const float glint_w = fx ? fx->glint_w : 0.0f;
+    const int need_ang = !full || fade != 0.0f || dashes > 0 || glint_w > 0.0f;
+    const int bxa = imax((int)floorf(bx0), 0), bxb = imin((int)ceilf(bx1), cv->w - 1);
+    for (int y = ya; y <= yb; y++) {
+        float dy = (float)y - cy;
+        if (fabsf(dy) > ro) continue;
+        float xo = gfx_sqrt(ro * ro - dy * dy);
+        float xi = (ri > 0.0f && fabsf(dy) < ri) ? gfx_sqrt(ri * ri - dy * dy) : -1.0f;
+        int xa = imax(imax((int)floorf(cx - xo), 0), bxa), xb = imin(imin((int)ceilf(cx + xo), cv->w - 1), bxb);
+        uint32_t *row = gfx_row(cv, y);
+        for (int x = xa; x <= xb; x++) {
+            float dx = (float)x - cx;
+            if (xi > 1.0f && fabsf(dx) < xi - 1.0f) {           // jump over the hole inside
+                x = (int)floorf(cx + xi - 1.0f);
+                continue;
+            }
+            float d = gfx_sqrt(dx * dx + dy * dy);
+            float cov = d - r0 + 0.5f;                           // radial edges
+            float c2 = r1 + 0.5f - d;
+            if (c2 < cov) cov = c2;
+            if (cov <= 0.0f) continue;
+            if (cov > 1.0f) cov = 1.0f;
+            float ang = 0.0f, t = 0.0f;
+            if (need_ang) {                                      // a plain full ring needs no angle at all
+                ang = deg_of(dx, dy);
+                float rel = ang - d0;
+                if (rel < 0.0f) rel += 360.0f;
+                if (!full) {                                     // angular edges, in pixels along the circle
+                    float px_per_deg = d * k;
+                    if (rel > span) {
+                        float out = rel - span, before = 360.0f - rel;
+                        float dist = (out < before ? out : before) * px_per_deg;
+                        if (dist >= 0.5f) continue;
+                        cov *= 0.5f - dist;
+                        t = out < before ? 1.0f : 0.0f;
+                    } else {
+                        float in = rel < span - rel ? rel : span - rel;
+                        float e = in * px_per_deg + 0.5f;
+                        if (e < 1.0f) cov *= e;
+                        t = rel / span;
+                    }
+                } else {
+                    t = rel / 360.0f;
+                }
+            }
+            float al = (float)a * cov;
+            if (fade > 0.0f) al *= 1.0f - fade + fade * t;
+            else if (fade < 0.0f) al *= 1.0f + fade * t;              // the other way: bright at d0
+            if (dashes > 0) {                                    // dashes with soft ends
+                float p = fmodf(ang - fx->phase + 3600.0f, dash_deg) / dash_deg;
+                float on = fx->duty;
+                float e = (p < on ? fminf(p, on - p) : -fminf(p - on, 1.0f - p)) * dash_deg * d * k + 0.5f;
+                if (e <= 0.0f) continue;
+                if (e < 1.0f) al *= e;
+            }
+            if (glint_w > 0.0f) {
+                float g = fabsf(ang - fx->glint);
+                if (g > 180.0f) g = 360.0f - g;
+                if (g < glint_w) al *= 1.0f + fx->glint_gain * (1.0f - g / glint_w);
+            }
+            int ai = (int)al;
+            if (ai <= 0) continue;
+            if (add) row[x] = gfx_add(row[x], gfx_scale(c, (uint32_t)(ai > 256 ? 256 : ai)));
+            else plot(row, x, c, ai > 256 ? 256 : ai);
+        }
+    }
+}

@@ -41,7 +41,7 @@ public sealed class EndpointHelpers
         Errors.TooBig => 413,
         Errors.Locked => 423,
         Errors.RateLimited => 429,
-        Errors.NoDatabase => 503,
+        Errors.NoDatabase or Errors.NoBuilds => 503,
         _ => 400,
     };
 

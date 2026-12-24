@@ -54,7 +54,7 @@ public sealed class GetScreenPicture
     }
 
     /// <summary>Drawn lately, for this size, from the screen as it is now.</summary>
-    private static bool Current(DrawnScreen drawn, Screen? screen, Display d, DateTimeOffset now)
+    internal static bool Current(DrawnScreen drawn, Screen? screen, Display d, DateTimeOffset now)
     {
         if (now - drawn.At >= Fresh || drawn.Frame.Width != d.Width || drawn.Frame.Height != d.Height)
         {

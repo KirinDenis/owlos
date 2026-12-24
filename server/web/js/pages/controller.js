@@ -335,6 +335,7 @@ function deviceBlock(devId, dev, props) {
       h("span", { class: "owl-muted owl-small" }, about.filter((x) => x).join(" · ")),
       problem ? h("span", { class: "owl-state owl-small text-danger-emphasis" }, h("span", { class: "owl-dot is-fault", "aria-hidden": "true" }), problem) : null,
       state && state.value === "starting" ? h("span", { class: "owl-small owl-muted" }, "starting") : null,
+      state && state.value === "warming_up" ? h("span", { class: "owl-small owl-muted" }, "warming up: its numbers still settle") : null,
       drv && drv.kind === "display"
         ? h("a", { class: "owl-small ms-auto", href: `/displays.html#${encodeURIComponent(`${id}-${devId}`)}` }, "What it shows")
         : null);

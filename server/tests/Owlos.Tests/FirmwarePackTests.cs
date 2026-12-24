@@ -1,5 +1,5 @@
 using System.Text.Json;
-using Owlos.FirmwarePack;
+using Owlos.Application;
 
 namespace Owlos.Tests;
 

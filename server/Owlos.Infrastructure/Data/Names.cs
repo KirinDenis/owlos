@@ -1,3 +1,4 @@
+using Owlos.Application;
 using Owlos.Domain;
 
 namespace Owlos.Infrastructure.Data;
@@ -48,4 +49,14 @@ internal static class Names
     public static PropertyType ToType(string s) => PropertyValue.TryType(s, out PropertyType t) ? t : PropertyType.Text;
 
     public static PropertyAccess ToAccess(string s) => PropertyValue.TryAccess(s, out PropertyAccess a) ? a : PropertyAccess.Read;
+
+    public static string Of(BuildState s) => FirmwareQueue.StateWord(s);
+
+    public static BuildState ToBuildState(string s) => s switch
+    {
+        "running" => BuildState.Running,
+        "done" => BuildState.Done,
+        "failed" => BuildState.Failed,
+        _ => BuildState.Queued,
+    };
 }

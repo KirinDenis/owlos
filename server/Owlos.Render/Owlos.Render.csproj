@@ -1,22 +1,21 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The screens the server draws for displays (docs/ARCHITECTURE.md 8):
-       a picture (Application's ScreenPicture) drawn with SkiaSharp in the
-       screens' own lettering (server/fonts, built in here), brought down to
-       a palette and packed as the frames of docs/PROTOCOL.md 8 (palette and
-       LZ4 blocks, as ViewOwl makes them). -->
+  <!-- The screens the server draws for displays (docs/ARCHITECTURE.md 8, 11.2):
+       a picture (Application's ScreenPicture) drawn by the controllers' own C -
+       owl_gfx and owl_screen, built here as the owlscreen library
+       (server/native) - brought down to a palette and packed as the frames of
+       docs/PROTOCOL.md 8 (palette and LZ4 blocks, as ViewOwl makes them). -->
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RootNamespace>Owlos.Render</RootNamespace>
+    <!-- owlscreen is called with pointers to the picture's bytes and pixels (OwlScreen.cs). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="SkiaSharp" Version="4.151.2" />
-    <!-- A Linux server needs no fontconfig: every letter comes from the fonts built in here. -->
-    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.151.2" />
     <PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />
   </ItemGroup>
 
@@ -24,9 +23,25 @@
     <ProjectReference Include="..\Owlos.Application\Owlos.Application.csproj" />
   </ItemGroup>
 
+  <!-- owlscreen, built from the firmware's C when a file of it changed: BUILD.BAT with Visual Studio's compiler
+       on Windows, build.sh with the system's on Linux and macOS. It goes beside every program that draws. -->
+  <PropertyGroup>
+    <OwlNative>$(MSBuildThisFileDirectory)..\native\</OwlNative>
+    <OwlNativeLib Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(OwlNative)build\owlscreen.dll</OwlNativeLib>
+    <OwlNativeLib Condition="$([MSBuild]::IsOSPlatform('Linux'))">$(OwlNative)build\libowlscreen.so</OwlNativeLib>
+    <OwlNativeLib Condition="$([MSBuild]::IsOSPlatform('OSX'))">$(OwlNative)build\libowlscreen.dylib</OwlNativeLib>
+  </PropertyGroup>
+
   <ItemGroup>
-    <EmbeddedResource Include="..\fonts\DejaVuSansCondensed.ttf" LogicalName="Owlos.Render.DejaVuSansCondensed.ttf" />
-    <EmbeddedResource Include="..\fonts\DejaVuSansCondensed-Bold.ttf" LogicalName="Owlos.Render.DejaVuSansCondensed-Bold.ttf" />
+    <OwlNativeSource Include="$(OwlNative)owlscreen.c;$(OwlNative)BUILD.BAT;$(OwlNative)build.sh" />
+    <OwlNativeSource Include="$(MSBuildThisFileDirectory)..\..\firmware\components\owl_gfx\**\*.c;$(MSBuildThisFileDirectory)..\..\firmware\components\owl_gfx\**\*.h" />
+    <OwlNativeSource Include="$(MSBuildThisFileDirectory)..\..\firmware\components\owl_screen\**\*.c;$(MSBuildThisFileDirectory)..\..\firmware\components\owl_screen\**\*.h" />
+    <None Include="$(OwlNativeLib)" Link="$([System.IO.Path]::GetFileName('$(OwlNativeLib)'))" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
+
+  <Target Name="OwlScreenNative" BeforeTargets="BeforeBuild" Inputs="@(OwlNativeSource)" Outputs="$(OwlNativeLib)">
+    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))" Command="&quot;$(OwlNative)BUILD.BAT&quot;" />
+    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))" Command="sh &quot;$(OwlNative)build.sh&quot;" />
+  </Target>
 
 </Project>

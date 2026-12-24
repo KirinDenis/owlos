@@ -4,7 +4,8 @@ namespace Owlos.Application;
 /// The pictures of the displays, in memory (after a restart they are drawn
 /// again): the latest one drawn for each display (ScreenDrawer puts it), and
 /// the one its controller says it shows (the session tells it). A display's
-/// session sends the drawn picture when the two differ.
+/// session sends the drawn picture when the two differ - or, to a controller
+/// that draws the display itself, the picture's settings (DrawnScreen.Build).
 /// </summary>
 public sealed class ScreenFrames
 {
@@ -14,6 +15,7 @@ public sealed class ScreenFrames
     private readonly object _lock = new();
     private readonly Dictionary<(Guid, string), DrawnScreen> _drawn = new();
     private readonly Dictionary<(Guid, string), ShownScreen> _shown = new();
+    private readonly Dictionary<(Guid, string), ScreenDrawing> _drawing = new();
 
     /// <summary>The key of a value on a screen, in DrawnScreen.Shows.</summary>
     public static string ValueKey(Guid thingId, string driver, string name) => $"{thingId:N}/{driver}.{name}";
@@ -34,7 +36,8 @@ public sealed class ScreenFrames
         lock (_lock)
         {
             (Guid, string) key = (screen.ThingId, screen.DeviceId);
-            if (_drawn.TryGetValue(key, out DrawnScreen? before) && before.Frame.Crc != screen.Frame.Crc
+            if (_drawn.TryGetValue(key, out DrawnScreen? before)
+                && (before.Frame.Crc != screen.Frame.Crc || before.Build?.SettingsCrc != screen.Build?.SettingsCrc)
                 && _shown.TryGetValue(key, out ShownScreen? shown) && shown.Problem.Length > 0)
             {
                 // A new picture: the controller may take this one.
@@ -68,6 +71,23 @@ public sealed class ScreenFrames
         }
     }
 
+    /// <summary>Who draws the display, as its controller's session found it last; null: no session has said yet.</summary>
+    public ScreenDrawing? Drawing(Guid thingId, string deviceId)
+    {
+        lock (_lock)
+        {
+            return _drawing.TryGetValue((thingId, deviceId), out ScreenDrawing? d) ? d : null;
+        }
+    }
+
+    public void Draws(Guid thingId, string deviceId, ScreenDrawing drawing)
+    {
+        lock (_lock)
+        {
+            _drawing[(thingId, deviceId)] = drawing;
+        }
+    }
+
     /// <summary>The controller would not take the picture drawn last (TooBig, Unusable): it is not sent again until another is drawn.</summary>
     public void Refused(Guid thingId, string deviceId, string problem, DateTimeOffset now)
     {
@@ -92,6 +112,11 @@ public sealed class ScreenFrames
             foreach ((Guid, string) key in _shown.Keys.Where(k => k.Item1 == thingId && !deviceIds.Contains(k.Item2)).ToList())
             {
                 _shown.Remove(key);
+            }
+
+            foreach ((Guid, string) key in _drawing.Keys.Where(k => k.Item1 == thingId && !deviceIds.Contains(k.Item2)).ToList())
+            {
+                _drawing.Remove(key);
             }
         }
     }

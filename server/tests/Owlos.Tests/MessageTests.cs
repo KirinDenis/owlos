@@ -40,6 +40,24 @@ public class MessageTests
     }
 
     [Fact]
+    public void Hello_names_the_screens_its_firmware_draws_itself_after_all_an_older_server_reads()
+    {
+        Hello plain = new Hello(41, 2, "esp32", "0.1.0", "", new byte[6], 1, 0, 0, 1400);
+        Hello built = plain with { Screens = new[] { new BuiltScreen("lcd1", 0x8759b405) } };
+        WireWriter a = new WireWriter();
+        plain.Write(a);
+        WireWriter b = new WireWriter();
+        built.Write(b);
+        byte[] before = a.ToArray();
+        byte[] after = b.ToArray();
+
+        Assert.Equal(before, after[..before.Length]);
+        Assert.Equal(1 + 1 + 4 + 4, after.Length - before.Length);    // a count; the id "lcd1" as a str8; its key
+        Assert.Equal(new BuiltScreen("lcd1", 0x8759b405), Assert.Single(Again(built.Write, Hello.Read).Built));
+        Assert.Empty(Again(plain.Write, Hello.Read).Built);
+    }
+
+    [Fact]
     public void A_ping_carries_the_health_and_the_frames_shown()
     {
         Ping ping = new Ping(3600, 180_000, 150_000, -61, 6, new byte[] { 192, 168, 1, 23 }, "Home", new byte[] { 9, 8, 7, 6, 5, 4 }, 452,

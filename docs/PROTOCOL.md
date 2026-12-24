@@ -125,7 +125,12 @@ u8      reset     why it last restarted: ESP-IDF's esp_reset_reason_t
 u32     wiring    CRC32 of the wiring it runs; 0: none (a wiring with no devices is none too)
 u32     declare   CRC32 of its values as last declared (section 6); 0: none
 u16     mtu       the largest packet it takes, at most 1400
+u8      screens   the screens its firmware was built with (section 8.1); each:
+  str8  device      the display's id in the wiring
+  u32   key         CRC32 of that screen's layout, as it was built in
 ```
+
+A HELLO may end after `mtu`: no screens built in.
 
 The server refuses a HELLO whose `(boot, hello)` is not greater than the last
 one it accepted from this controller (ERROR 4): a copied HELLO cannot end a
@@ -173,7 +178,8 @@ u8[6]   bssid     the access point's MAC; zeros: none
 i16     temp      the chip's temperature, tenths of a degree C; -32768: none
 u8      frames    how many displays follow, each:
   u8    device      the display's place in the wiring's list of devices, from 0
-  u32   crc         CRC32 of the frame it shows; 0: none yet
+  u32   crc         CRC32 of the frame it shows - of the settings it runs, when it draws
+                    the display itself (section 8.1); 0: none yet
 ```
 
 The server keeps these as the values of the built-in device `sys`:
@@ -200,7 +206,9 @@ again whenever its values change (a device added, a driver started); it does
 not report before its declaration is acknowledged.
 
 Every device of the wiring has a value `state` (text): `ok`, `starting`,
-`no_answer` (the sensor does not answer), `bad_pins`, `unknown_driver`.
+`warming_up` (it reads, and its numbers still settle: a CCS811's first 20
+minutes), `no_answer` (the sensor does not answer), `bad_pins`,
+`unknown_driver`.
 
 A colour (the `color` of a WS2812) is text: `#` and six hex digits, red,
 green, blue (`#ff8800`); the panel sends it in small letters.
@@ -234,8 +242,9 @@ With RESTART, the controller restarts once it has sent the ACK.
 
 ```
 START:  u8 transfer   its number, 1..255, then 1 again
-        u8 kind       1 wiring, 2 frame
-        u8 device     for a frame: the display's place in the wiring, as in PING; else 0
+        u8 kind       1 wiring, 2 frame, 3 a screen's settings (section 8.1),
+                      4 a screen's values (8.2), 5 a screen's histories (8.3)
+        u8 device     for a frame or a screen's: the display's place in the wiring, as in PING; else 0
         u32 size      bytes in all
         u32 crc       CRC32 of all the bytes
         u16 chunk     bytes per DATA
@@ -362,6 +371,126 @@ its panel so and fills it from the top left corner, row by row.
 - **Drawn as it comes**: a controller need not hold a frame. It may draw each
   block as it opens, in order; the CRC is checked at DONE, and a frame that
   failed is drawn again whole by the next try.
+
+### 8.1 A screen built in
+
+A controller may draw a display itself (docs/ARCHITECTURE.md 11.2, 11.4). Its
+firmware holds the screen's layout - the grid, each tile's kind and place -
+and the server sends the screen's settings by a transfer of kind 3, as it
+sends a wiring. The layout's bytes:
+
+```
+u8      version   1
+str8    device    the display's id in the wiring
+u8      columns   the grid
+u8      rows
+u8      tiles     1..24, each:
+  u8    kind        0 value, 1 gauge, 2 graph, 3 switch, 4 text, 5 clock
+  u8    x, y        its cell on the grid, from the top left
+  u8    w, h        its size, in cells
+```
+
+The screen's **key** is the CRC32 of these bytes: HELLO names each built
+screen by its display and its key. The settings' bytes:
+
+```
+u8      version   1
+u32     key       the layout's they are for
+i32     offset    the clock's offset from UTC, seconds
+u64     change    when the offset changes next: Unix milliseconds; 0: never
+i32     after     the offset from then on, seconds
+str8    name      the dashboard's, drawn at the top: at most 63 bytes of UTF-8, cut at a letter
+u8      tiles     as many as the layout's, in its order; each:
+  str8  title       as it is drawn: at most 63 bytes of UTF-8, cut at a letter
+  u8    source      0 none (a clock, a text), 1 a value of its own, 2 another controller's
+  str8  device      for its own value: the device's id; else empty
+  str8  name        for its own value: the value's name; else empty
+  f32   min, max    a gauge's ends
+  u16   hours       a graph's span
+```
+
+A build holds each screen as its layout followed by its first settings. The
+controller keeps the settings it took last in its flash, and runs them while
+they are its layout's.
+
+- **Settings or frames**: the server sends settings while the key built in is
+  that of the layout it has for the display, and new ones only when they
+  differ from those in PING. When its layout is another (the dashboard laid
+  out again, or another chosen) it draws the display and sends frames: a
+  frame turns the controller to showing what the server sends, until
+  settings come again.
+- **What it draws**: its own values as they are now, their devices' troubles
+  as words ("Starting." before a first reading); the clock on the server's
+  time (WELCOME), "--:--" before it has it; a text; at the top the
+  dashboard's name, and ONLINE or OFFLINE as its session stands. Until the
+  server sends them (8.2, 8.3), another controller's value says "Waiting for
+  the server.", a graph "Its history comes from the server.".
+- **A refusal**: START's 2 for more than 4096 bytes, or from a firmware with
+  no screen of its own; DONE's 2 for settings of another key or that do not
+  read. Either holds, as a frame's does.
+
+### 8.2 A screen's values
+
+What only the server knows for a screen a controller draws itself: the values
+of the person's other controllers on it. They come by a transfer of kind 4
+once the display runs its settings, and again when they change:
+
+```
+u8      version   1
+u32     settings  the CRC32 of the settings they go with
+u8      count     entries, one for each tile of another controller's value; each:
+  u8    tile        the tile's place in the layout, from 0
+  u8    state       0 live, 1 its controller is offline, 2 a wish waits for its
+                    controller, 3 no such controller, 4 no such value
+  u8    type        0 text, 1 int, 2 float, 3 bool, as DECLARE
+  str8  name        the value's name: "temperature", "motion"
+  str8  unit        as its controller says it: "C"
+  ...   value       by its type, as in REPORT: text str8, int i32, float f32, bool u8
+  u64   at          for a value whose controller is offline (state 1): when it
+                    reported it, Unix milliseconds; else 0
+```
+
+The controller makes their words as it makes its own values' (a number with
+its unit, a bool's words by its name), and shows them as the server's
+picture does: offline dimmed with its age, a wish that waits with "Waiting
+for the controller.", a value no longer there with why. Out of its session
+with the server it dims them too, with the age of what it last heard. They
+are sent again when they change: a value, a state - at most every
+`Screens:DrawEverySeconds` (10), as a picture is drawn again.
+
+### 8.3 A screen's histories
+
+The steps of each history on the screen - a graph's, and the day under a
+value or a switch - for the controller's own values and the others', by a
+transfer of kind 5 once the display runs its settings; then again when they
+change, at most every `Screens:GraphEveryMinutes` (5):
+
+```
+u8      version   1
+u32     settings  the CRC32 of the settings they go with
+u8      count     entries, one for each tile with a history; each:
+  u8    tile        the tile's place in the layout, from 0
+  u8    flags       1: a bool's - each step's average is the share of it the bool was true
+  u32   span        seconds: the history runs from span seconds before its end to its end
+  u8    steps       the span cut into this many steps (at most 160)
+  u64   end         its end, Unix milliseconds: a whole step of the clock, the
+                    steps end on multiples of span / steps seconds since 1970
+  u8    points      the steps with readings, oldest first; each:
+    u8  step          its number, 0 .. steps-1
+    f32 avg, min, max
+```
+
+Only whole steps travel, so the bytes change once a step. The controller
+keeps a history's span the last hours up to now: the steps since its end
+stand empty at the right until the next ones come, and the steps older than
+the span go. It writes the day under a value from it: the day's lowest and
+highest with the value as it is now. A screen's histories are at most 16384 bytes: the server cuts a
+bigger screen's spans into fewer, longer steps.
+
+Both refuse as a screen's settings do: START's 2 for more than the
+controller takes (8192 bytes of values, 16384 of histories) or from a
+firmware with no screen of its own, DONE's 2 for other settings or bytes that do not read. New settings,
+or a frame for the display, end what it kept: it is sent again.
 
 ## 9. A partner on a UART
 

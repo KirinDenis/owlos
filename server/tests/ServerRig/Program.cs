@@ -25,7 +25,7 @@ using Owlos.FakeBoard;
 using Owlos.Infrastructure;
 using Owlos.Infrastructure.Data;
 using Owlos.Protocol;
-using SkiaSharp;
+using Owlos.Render;
 
 // The server's folder: two folders above this source file, as the compiler wrote its path in - nothing searched for.
 string root = ServerRoot();
@@ -218,8 +218,9 @@ try
         string H(string n) => h.TryGetValues(n, out IEnumerable<string>? v) ? string.Join(",", v) : r.Content.Headers.TryGetValues(n, out IEnumerable<string>? cv) ? string.Join(",", cv) : "";
         Check("GET / answers 200 with the site's page", r.StatusCode == HttpStatusCode.OK && (await r.Content.ReadAsStringAsync()).Contains("OWLOS"));
         string csp = H("Content-Security-Policy");
-        Check("header: Content-Security-Policy of this site only, frame-ancestors none, no eval",
-            csp.Contains("script-src 'self'") && csp.Contains("connect-src 'self'") && csp.Contains("frame-ancestors 'none'") && !csp.Contains("unsafe-eval"),
+        Check("header: Content-Security-Policy of this site only, frame-ancestors none, no eval (only this site's WebAssembly compiled)",
+            csp.Contains("script-src 'self' 'wasm-unsafe-eval'") && csp.Contains("connect-src 'self'") && csp.Contains("frame-ancestors 'none'") &&
+            !csp.Contains("'unsafe-eval'"),
             csp.Length > 0 ? "" : "missing");
         Check("header: X-Content-Type-Options nosniff", H("X-Content-Type-Options") == "nosniff");
         Check("header: Referrer-Policy", H("Referrer-Policy").Length > 0, H("Referrer-Policy"));
@@ -485,6 +486,22 @@ try
             c.GetProperty("pins").EnumerateArray().Any(p => p.GetProperty("gpio").GetInt32() == 6 && p.GetProperty("reserved").GetString()?.Length > 0)) == true &&
         catalog?.GetProperty("drivers").EnumerateArray().Any(d => d.GetProperty("id").GetString() == "dht") == true);
 
+    // A board OWLOS knows (catalog/boards.json): the panel sends its devices as the wiring of a new controller
+    JsonElement aqBoard = catalog?.GetProperty("boards").EnumerateArray().FirstOrDefault(x => x.GetProperty("id").GetString() == "air_quality") ?? default;
+    Check("catalog: the boards OWLOS knows, the Air Quality with its chip and its devices",
+        aqBoard.ValueKind == JsonValueKind.Object && aqBoard.GetProperty("chip").GetString() == "esp32" && aqBoard.GetProperty("devices").GetArrayLength() == 8);
+    JsonElement? aqAdded = await Body(await owner.Post("/api/things", new { name = "Bedroom air", chip = "esp32" }));
+    string aqId = aqAdded?.GetProperty("thing").GetProperty("id").GetString() ?? "";
+    thingTokens.Add(aqAdded?.GetProperty("token").GetString() ?? "");
+    HttpResponseMessage aqWired = await owner.Send(HttpMethod.Put, $"/api/things/{aqId}/wiring",
+        new { chip = "esp32", devices = aqBoard.ValueKind == JsonValueKind.Object ? aqBoard.GetProperty("devices") : default });
+    JsonElement? aqWiring = await Body(aqWired);
+    Check("wiring: a controller wired as the Air Quality board - its eight devices kept, three on one converter",
+        aqWired.IsSuccessStatusCode && aqWiring?.GetProperty("devices").GetArrayLength() == 8 &&
+        aqWiring?.GetProperty("devices").EnumerateArray().Count(d => d.GetProperty("driver").GetString() == "ads1x15") == 3, aqWiring?.ToString() ?? "");
+    HttpResponseMessage aqGone = await owner.Send(HttpMethod.Delete, $"/api/things/{aqId}", null);
+    Check("wiring: the Air Quality controller removed again (the counts below are of the house without it)", aqGone.IsSuccessStatusCode);
+
     // The record: a restart ends a link and opens one that says so; a goodbye ends the last.
     udpBoard.Restart();
     Check("udp: the board restarts and is welcomed again", await udpBoard.Until(b => b.Welcomes == 2 && b.Reports >= 2, TimeSpan.FromSeconds(15)));
@@ -727,6 +744,147 @@ try
         Check("owlpc: with 15 in 100 packets lost both ways the C board still gets its wiring and a picture, sending again",
             lossyFrame is not null && Counted(lossySummary, "welcomes") >= 1 && Counted(lossySummary, "wirings") >= 1 &&
             Counted(lossySummary, "frames") >= 1 && Counted(lossySummary, "retries") >= 1, $"{lossySummary ?? "no summary"}; it said: {SaidSoFar(lossySaid)}");
+
+        // Built with its screen (docs/PROTOCOL.md 8): the C board draws lcd1 itself - the clock - and the server sends it no frame,
+        // only the screen's settings when they change (another time zone); laid out again, the server's frames once more.
+        HttpResponseMessage builtBin = await owner.Get($"/api/things/{pcId}/screens/lcd1/built.bin");
+        byte[] builtBytes = await builtBin.Content.ReadAsByteArrayAsync();
+        HttpResponseMessage builtHeader = await owner.Get($"/api/things/{pcId}/screens/build.h");
+        string header = await builtHeader.Content.ReadAsStringAsync();
+        HttpResponseMessage builtNone = await owner.Get($"/api/things/{pcId}/screens/dht1/built.bin");
+        Check("owlpc: its screen as a firmware holds it -> the blob, the header of its screens; a sensor has none -> 404",
+            builtBin.StatusCode == HttpStatusCode.OK && builtBytes.Length > 20 && builtBytes[0] == 1 && builtHeader.StatusCode == HttpStatusCode.OK &&
+            header.Contains("#define OWL_BUILT_SCREENS 1") && (int)builtNone.StatusCode == 404,
+            $"{(int)builtBin.StatusCode} {builtBytes.Length} bytes; {(int)builtHeader.StatusCode}; {(int)builtNone.StatusCode}");
+        string screenFile = Path.Combine(pcOut, "lcd1.bin");
+        await File.WriteAllBytesAsync(screenFile, builtBytes);
+        File.Delete(Path.Combine(pcOut, "lcd1.bmp"));
+        (Process own, List<string> ownSaid) = StartPcBoard(pcFolder, pcOut, pcLine, "", screenFile);
+        string? ownDrawn = await Said(ownSaid, "screen for lcd1:", TimeSpan.FromSeconds(30));
+        JsonElement? ownView = null;
+        for (int i = 0; i < 100; i++)
+        {
+            ownView = (await owner.Json("/api/screens"))?.EnumerateArray().FirstOrDefault(s => s.GetProperty("thingId").GetString() == pcId);
+            if (ownView?.ValueKind == JsonValueKind.Object && ownView.Value.GetProperty("drawnBy").GetString() == "controller" &&
+                ownView.Value.GetProperty("state").GetString() == "shown")
+            {
+                break;
+            }
+
+            await Task.Delay(200);
+        }
+
+        Check("owlpc: built with its screen it draws lcd1 itself, 320 x 240, and the panel says the controller draws it",
+            ownDrawn is not null && ownDrawn.Contains("320x240") && File.Exists(Path.Combine(pcOut, "lcd1.bmp")) &&
+            ownView?.GetProperty("drawnBy").GetString() == "controller" && ownView?.GetProperty("state").GetString() == "shown",
+            $"{ownDrawn ?? "no picture"}; view {ownView}; it said: {SaidSoFar(ownSaid)}");
+        // a zone this server knows, an hour or more east of UTC all year (its offsets are in minutes): not the UTC clock's settings
+        string away = (await owner.Json("/api/screens/zones"))?.EnumerateArray()
+            .FirstOrDefault(z => z.GetProperty("january").GetInt32() >= 60 && z.GetProperty("july").GetInt32() >= 60) is { ValueKind: JsonValueKind.Object } far
+            ? far.GetProperty("id").GetString() ?? "UTC"
+            : "UTC";
+        HttpResponseMessage otherZone = await owner.Send(HttpMethod.Put, $"/api/things/{pcId}/screens/lcd1", new { dashboardId = (Guid?)null, timeZone = away });
+        string? ownSettings = await Said(ownSaid, "screen settings for lcd1 kept:", TimeSpan.FromSeconds(30));
+        Check("owlpc: another time zone -> the screen's new settings come by a transfer, and no frame",
+            otherZone.StatusCode == HttpStatusCode.OK && ownSettings is not null && await Said(ownSaid, "frame for lcd1:", TimeSpan.Zero) is null,
+            $"{away}: {(int)otherZone.StatusCode}; it said: {SaidSoFar(ownSaid)}");
+        HttpResponseMessage pcDash = await owner.Post("/api/dashboards", new { name = "PC board" });
+        string pcDashId = (await Body(pcDash))?.GetProperty("id").GetString() ?? "";
+        await owner.Send(HttpMethod.Put, $"/api/dashboards/{pcDashId}", new
+        {
+            name = "PC board",
+            columns = 2,
+            tiles = new object[] { new { kind = "value", x = 0, y = 0, w = 2, h = 1, thing = pcId, driver = "dht1", name = "temperature" } },
+        });
+        await owner.Send(HttpMethod.Put, $"/api/things/{pcId}/screens/lcd1", new { dashboardId = pcDashId, timeZone = away });
+        string? serverDraws = await Said(ownSaid, "the server draws lcd1 now", TimeSpan.FromSeconds(30));
+        string? laidOutFrame = await Said(ownSaid, "frame for lcd1:", TimeSpan.FromSeconds(30));
+        JsonElement? laidOut = null;
+        for (int i = 0; i < 100; i++)
+        {
+            laidOut = (await owner.Json("/api/screens"))?.EnumerateArray().FirstOrDefault(s => s.GetProperty("thingId").GetString() == pcId);
+            if (laidOut?.ValueKind == JsonValueKind.Object && laidOut.Value.GetProperty("drawnBy").GetString() == "server" && laidOut.Value.GetProperty("rebuild").GetBoolean())
+            {
+                break;
+            }
+
+            await Task.Delay(200);
+        }
+
+        string? ownSummary = await StopPcBoard(own, ownSaid);
+        Check("owlpc: laid out again -> the server draws lcd1, by frames, and the panel says its firmware holds an older layout",
+            serverDraws is not null && laidOutFrame is not null && laidOut?.GetProperty("drawnBy").GetString() == "server" &&
+            laidOut?.GetProperty("rebuild").GetBoolean() == true && Counted(ownSummary, "screens") >= 1 && Counted(ownSummary, "drawn") >= 1,
+            $"view {laidOut}; {ownSummary ?? "no summary"}; it said: {SaidSoFar(ownSaid)}");
+
+        // Built with a screen of another controller's value and a graph (docs/PROTOCOL.md 8.2, 8.3): the C board draws lcd1 itself, and
+        // the server sends it what only the server knows - the UDP board's temperature, offline since it said goodbye, and the histories.
+        HttpResponseMessage newsDash = await owner.Post("/api/dashboards", new { name = "PC and UDP" });
+        string newsDashId = (await Body(newsDash))?.GetProperty("id").GetString() ?? "";
+        await owner.Send(HttpMethod.Put, $"/api/dashboards/{newsDashId}", new
+        {
+            name = "PC and UDP",
+            columns = 2,
+            tiles = new object[]
+            {
+                new { kind = "value", x = 0, y = 0, w = 1, h = 1, thing = pcId, driver = "dht1", name = "temperature" },
+                new { kind = "value", x = 1, y = 0, w = 1, h = 1, thing = udpId, driver = "dht1", name = "temperature" },
+                new { kind = "graph", x = 0, y = 1, w = 2, h = 1, thing = pcId, driver = "dht1", name = "temperature", hours = 6 },
+            },
+        });
+        await owner.Send(HttpMethod.Put, $"/api/things/{pcId}/screens/lcd1", new { dashboardId = newsDashId, timeZone = away });
+        byte[] newsBin = await (await owner.Get($"/api/things/{pcId}/screens/lcd1/built.bin")).Content.ReadAsByteArrayAsync();
+        await File.WriteAllBytesAsync(screenFile, newsBin);
+        (Process withNews, List<string> newsSaid) = StartPcBoard(pcFolder, pcOut, pcLine, "", screenFile);
+        string? newsValues = await Said(newsSaid, "screen values for lcd1 kept:", TimeSpan.FromSeconds(30));
+        string? newsHistories = await Said(newsSaid, "screen histories for lcd1 kept:", TimeSpan.FromSeconds(30));
+        string? newsDrawn = null;
+        for (int i = 0; i < 50 && newsDrawn is null; i++)
+        {
+            // drawn again once they came: a picture said after them
+            lock (newsSaid)
+            {
+                int came = newsSaid.FindLastIndex(s => s.StartsWith("screen histories for lcd1 kept:", StringComparison.Ordinal));
+                newsDrawn = came >= 0 ? newsSaid.Skip(came + 1).FirstOrDefault(s => s.StartsWith("screen for lcd1:", StringComparison.Ordinal)) : null;
+            }
+
+            if (newsDrawn is null)
+            {
+                await Task.Delay(200);
+            }
+        }
+
+        bool newsFramed = await Said(newsSaid, "frame for lcd1:", TimeSpan.Zero) is not null;
+        string? newsSummary = await StopPcBoard(withNews, newsSaid);
+        Check("owlpc: built with another controller's value and a graph -> it draws lcd1 itself; the server sends it that value and the histories, no frame",
+            newsBin.Length > 20 && newsValues?.Contains(": 1 of other controllers") == true && newsHistories is not null && newsDrawn is not null &&
+            !newsFramed && Counted(newsSummary, "frames") == 0,
+            $"{newsValues ?? "no values"}; {newsHistories ?? "no histories"}; {newsSummary ?? "no summary"}; it said: {SaidSoFar(newsSaid)}");
+
+        // The panel's twin of lcd1 (docs/ARCHITECTURE.md 11.3): the bytes the C board has - the screen as built.bin gives it, the other
+        // controller's value and the histories - with its own values as the server heard them, and the version the panel reads it by.
+        JsonElement? twin = await owner.Json($"/api/things/{pcId}/screens/lcd1/twin");
+        bool twinRead = twin?.ValueKind == JsonValueKind.Object;
+        byte[] twinScreen = twinRead ? twin!.Value.GetProperty("screen").GetBytesFromBase64() : [];
+        byte[] twinValues = twinRead ? twin!.Value.GetProperty("values").GetBytesFromBase64() : [];
+        byte[] twinHistories = twinRead ? twin!.Value.GetProperty("histories").GetBytesFromBase64() : [];
+        // its own values: those of the controller's page, as many and the same (its readings may not have come yet: its sys values have)
+        string OwnValues(JsonElement list) => string.Join(" ", list.EnumerateArray()
+            .Select(p => p.GetProperty("driver").GetString() + "." + p.GetProperty("name").GetString() + "=" + p.GetProperty("value").GetString()).Order());
+        JsonElement? pcPage = await owner.Json($"/api/things/{pcId}");
+        string pageOwn = pcPage?.ValueKind == JsonValueKind.Object ? OwnValues(pcPage.Value.GetProperty("properties")) : "";
+        bool twinOwn = twinRead && pageOwn.Length > 0 && OwnValues(twin!.Value.GetProperty("properties")) == pageOwn;
+        JsonElement twinView = (await owner.Json("/api/screens"))?.EnumerateArray()
+            .FirstOrDefault(v => v.GetProperty("thingId").GetString() == pcId && v.GetProperty("device").GetString() == "lcd1") ?? default;
+        string twinKey = twinView.ValueKind == JsonValueKind.Object ? twinView.GetProperty("twin").GetString() ?? "" : "";
+        HttpResponseMessage twinNone = await owner.Get($"/api/things/{pcId}/screens/dht1/twin");
+        Check("owlpc: lcd1's twin for the panel -> the screen as built.bin gives it, the other value, the histories, its own values; dht1 has none",
+            twinScreen.SequenceEqual(newsBin) && twinValues.Length > 6 && twinHistories.Length > 6 && twinOwn && twinKey.Split('-').Length == 5 &&
+            twinNone.StatusCode == HttpStatusCode.NotFound,
+            $"screen {twinScreen.Length} B of {newsBin.Length}, values {twinValues.Length} B, histories {twinHistories.Length} B, own {twinOwn}, " +
+            $"version '{twinKey}', dht1 {(int)twinNone.StatusCode}; the page's own values: {pageOwn}");
+        await owner.Send(HttpMethod.Delete, $"/api/dashboards/{newsDashId}", null);
+        await owner.Send(HttpMethod.Delete, $"/api/dashboards/{pcDashId}", null);
         HttpResponseMessage pcGone = await owner.Send(HttpMethod.Delete, $"/api/things/{pcId}", null);
         Check("owlpc: its controller deleted", pcGone.StatusCode == HttpStatusCode.OK, $"{(int)pcGone.StatusCode}");
     }
@@ -1421,7 +1579,7 @@ static string ServerRoot([System.Runtime.CompilerServices.CallerFilePath] string
 
 // The PC board (firmware\pc\build\owlpc.exe). Its setup line goes on its input: never on its command line
 // (a process list shows that) nor in a file. It runs while that input is open; what it says is kept line by line.
-static (Process Board, List<string> Said) StartPcBoard(string folder, string outDir, SetupLine line, string loss)
+static (Process Board, List<string> Said) StartPcBoard(string folder, string outDir, SetupLine line, string loss, string screen = "")
 {
     ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(folder, "build", "owlpc.exe"))
     {
@@ -1436,6 +1594,12 @@ static (Process Board, List<string> Said) StartPcBoard(string folder, string out
     {
         psi.ArgumentList.Add("--loss");
         psi.ArgumentList.Add(loss);
+    }
+
+    if (screen.Length > 0)
+    {
+        psi.ArgumentList.Add("--screen");
+        psi.ArgumentList.Add(screen);
     }
 
     Process board = Process.Start(psi)!;
@@ -1531,7 +1695,7 @@ static (bool Same, string Note) SamePicture(byte[] png, string bmpPath)
     }
 
     byte[] bmp = File.ReadAllBytes(bmpPath);
-    using SKBitmap? picture = SKBitmap.Decode(png);
+    (int Width, int Height, byte[] Rgb)? picture = ScreenPng.Read(png);
     if (picture is null || bmp.Length < 54)
     {
         return (false, $"PNG {png.Length} B, BMP {bmp.Length} B");
@@ -1540,19 +1704,20 @@ static (bool Same, string Note) SamePicture(byte[] png, string bmpPath)
     int width = BitConverter.ToInt32(bmp, 18);
     int height = BitConverter.ToInt32(bmp, 22);
     int row = (width * 3 + 3) & ~3;
-    if (width != picture.Width || height != picture.Height || bmp.Length < 54 + row * height)
+    if (width != picture.Value.Width || height != picture.Value.Height || bmp.Length < 54 + row * height)
     {
-        return (false, $"BMP {width} x {height}, PNG {picture.Width} x {picture.Height}");
+        return (false, $"BMP {width} x {height}, PNG {picture.Value.Width} x {picture.Value.Height}");
     }
 
+    byte[] rgb = picture.Value.Rgb;
     int differ = 0;
     for (int y = 0; y < height; y++)
     {
         for (int x = 0; x < width; x++)
         {
             int at = 54 + (height - 1 - y) * row + x * 3;
-            SKColor c = picture.GetPixel(x, y);
-            if (bmp[at] != c.Blue || bmp[at + 1] != c.Green || bmp[at + 2] != c.Red)
+            int p = (y * width + x) * 3;
+            if (bmp[at] != rgb[p + 2] || bmp[at + 1] != rgb[p + 1] || bmp[at + 2] != rgb[p])
             {
                 differ++;
             }

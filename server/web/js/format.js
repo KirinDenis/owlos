@@ -2,7 +2,7 @@
 // every value with its unit and its age, offline with since when, a reason in
 // plain words. Numbers and times in the panel's own English (LOCALE).
 
-const UNITS = { C: "°C", deg: "°", "%": "%", hPa: "hPa", lx: "lx", V: "V", dBm: "dBm", ms: "ms", B: "B", s: "s" };
+const UNITS = { C: "°C", deg: "°", "%": "%", hPa: "hPa", lx: "lx", V: "V", dBm: "dBm", ms: "ms", B: "B", s: "s", ppm: "ppm", ppb: "ppb" };
 
 // The panel speaks English, so its numbers, days and months do too: one
 // language on the screen ("Sun 13:45", "19.1 °C"), whatever the browser's.
@@ -29,6 +29,8 @@ function decimals(u, v) {
     case "dBm":
     case "deg":
     case "ms":
+    case "ppm":
+    case "ppb":
       return 0;
     case "V":
       return 2;

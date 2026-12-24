@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Owlos.Application\Owlos.Application.csproj" />
+    <!-- FirmwarePacker: the server copies its own builds the same way -->
+    <ProjectReference Include="..\..\Owlos.Infrastructure\Owlos.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>

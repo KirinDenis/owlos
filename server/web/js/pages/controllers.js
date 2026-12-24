@@ -273,6 +273,24 @@ function makeAdd(cat) {
   const nameError = h("div", { class: "invalid-feedback", id: "add-name-error" });
   const chip = h("select", { class: "form-select", id: "add-chip", "aria-describedby": "add-chip-help" },
     cat.chips.filter((c) => !c.partner).map((c) => h("option", { value: c.id }, c.title)));
+  // A board OWLOS knows comes with its chip and its wiring; any other board is wired in the panel
+  const ANY_BOARD = "Any other board: its devices are added in its Wiring, pin by pin.";
+  const board = h("select", { class: "form-select", id: "add-board", "aria-describedby": "add-board-help" },
+    h("option", { value: "" }, "Any board"),
+    cat.boards.map((b) => h("option", { value: b.id }, b.title)));
+  const boardHelp = h("div", { class: "form-text", id: "add-board-help" }, ANY_BOARD);
+  const ANY_CHIP = "As printed on the module; the panel offers its own pins for the wiring. It can be changed later.";
+  const chipHelp = h("div", { class: "form-text", id: "add-chip-help" }, ANY_CHIP);
+  board.addEventListener("change", () => {
+    const b = cat.board(board.value);
+    if (b) {
+      chip.value = b.chip;
+    }
+
+    chip.disabled = Boolean(b);
+    boardHelp.textContent = b ? b.about : ANY_BOARD;
+    chipHelp.textContent = b ? `The chip of the ${b.title} board.` : ANY_CHIP;
+  });
   const failure = h("div", { class: "alert alert-danger d-none", role: "alert" });
   const submit = h("button", { type: "submit", class: "btn btn-primary" }, "Add it");
   const form = h("form", { novalidate: true },
@@ -283,9 +301,13 @@ function makeAdd(cat) {
         h("div", { class: "form-text", id: "add-name-help" }, "Where it is or what it does: Kitchen, Greenhouse pump."),
         nameError),
       h("div", { class: "mb-3" },
+        h("label", { class: "form-label", for: "add-board" }, "Board"),
+        board,
+        boardHelp),
+      h("div", { class: "mb-3" },
         h("label", { class: "form-label", for: "add-chip" }, "Chip"),
         chip,
-        h("div", { class: "form-text", id: "add-chip-help" }, "As printed on the module; the panel offers its own pins for the wiring. It can be changed later.")),
+        chipHelp),
       failure),
     h("div", { class: "modal-footer" },
       h("button", { type: "button", class: "btn btn-outline-secondary", "data-bs-dismiss": "modal" }, "Cancel"),
@@ -313,8 +335,20 @@ function makeAdd(cat) {
 
     submit.disabled = true;
     try {
-      const added = await api.post("/api/things", { name: name.value.trim(), chip: chip.value });
-      showLine(added);
+      const b = cat.board(board.value);
+      const added = await api.post("/api/things", { name: name.value.trim(), chip: b ? b.chip : chip.value });
+      let wired = null;
+      if (b) {
+        // the board's wiring as the panel would send it; refused, the controller is there and its page can wire it
+        try {
+          await api.put(`/api/things/${added.thing.id}/wiring`, { chip: b.chip, devices: b.devices });
+          wired = `, wired as ${b.title}`;
+        } catch (e) {
+          wired = `. Its wiring as ${b.title} was not kept (${e.message}): its page can wire it`;
+        }
+      }
+
+      showLine(added, wired);
       later(load, 0);
     } catch (err) {
       if (err.code === "bad_name") {
@@ -330,7 +364,7 @@ function makeAdd(cat) {
     }
   });
 
-  function showLine(added) {
+  function showLine(added, wired) {
     const copy = h("button", { type: "button", class: "btn btn-outline-secondary btn-sm" }, icon("copy"), " Copy");
     copy.addEventListener("click", async () => {
       try {
@@ -357,7 +391,7 @@ function makeAdd(cat) {
     form.classList.add("d-none");
     fill(done,
       h("div", { class: "modal-body" },
-        h("p", { id: "add-done-lead" }, h("strong", null, added.thing.name), " is added. Its setup line - shown this once:"),
+        h("p", { id: "add-done-lead" }, h("strong", null, added.thing.name), ` is added${wired ?? ""}. Its setup line - shown this once:`),
         h("p", { class: "owl-secret p-2 border rounded bg-body-tertiary" }, added.setupLine),
         h("p", null, copy),
         h("p", { class: "owl-small owl-muted mb-0" },
@@ -378,6 +412,9 @@ function makeAdd(cat) {
     el,
     reset() {
       form.reset();
+      chip.disabled = false;
+      boardHelp.textContent = ANY_BOARD;
+      chipHelp.textContent = ANY_CHIP;
       name.classList.remove("is-invalid");
       failure.classList.add("d-none");
       form.classList.remove("d-none");

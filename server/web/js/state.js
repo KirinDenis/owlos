@@ -50,18 +50,28 @@ export function bars(dbm) {
 }
 
 // The order of the numbers in a list: the air first, as a person reads a room.
-const UNIT_ORDER = ["C", "%", "hPa", "lx", "V"];
+const UNIT_ORDER = ["C", "%", "ppm", "hPa", "lx", "V"];
 
 /**
  * The numbers a controller shows in a list: its devices' own measured values
  * (not its health), those with a unit only - a bare count says nothing out of
- * its tile - the temperature first, at most three.
+ * its tile - the temperature first, one of each unit (a board with two
+ * thermometers shows one), at most three.
  */
 export function headline(properties, most = 3) {
   const rank = (u) => (UNIT_ORDER.includes(u) ? UNIT_ORDER.indexOf(u) : UNIT_ORDER.length);
+  const units = new Set();
   return properties
     .filter((p) => p.driver !== "sys" && p.access === "read" && (p.type === "float" || p.type === "int") && p.value !== "" && p.unit !== "")
     .sort((a, b) => rank(a.unit) - rank(b.unit))
+    .filter((p) => {
+      if (units.has(p.unit)) {
+        return false;
+      }
+
+      units.add(p.unit);
+      return true;
+    })
     .slice(0, most);
 }
 

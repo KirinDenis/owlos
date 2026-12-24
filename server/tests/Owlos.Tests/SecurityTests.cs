@@ -270,11 +270,12 @@ public class ServerRuleTests
     public void The_csp_takes_this_site_only()
     {
         string csp = Shield.DefaultCsp;
-        Assert.Contains("script-src 'self';", csp);
+        // this site's WebAssembly may be compiled (the screens' twin); no string ever runs as code
+        Assert.Contains("script-src 'self' 'wasm-unsafe-eval';", csp);
         Assert.Contains("connect-src 'self';", csp);
         Assert.Contains("img-src 'self' data: blob:", csp);
         Assert.Contains("frame-ancestors 'none'", csp);
-        Assert.DoesNotContain("unsafe-eval", csp);
+        Assert.DoesNotContain("'unsafe-eval'", csp);
         Assert.DoesNotContain("ws:", csp);
     }
 }

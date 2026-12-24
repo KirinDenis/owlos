@@ -277,7 +277,7 @@ public sealed class UdpGateway : BackgroundService
         byte[] serverNonce = RandomNumberGenerator.GetBytes(Packets.NonceSize);
         LinkKeys keys = KeyDerivation.Link(key.Secret, prefix.BoardNonce, serverNonce);
         int mtu = Math.Clamp((int)hello.Mtu, MinMtu, item.Path.MaxPacket);
-        BoardSession session = new BoardSession(this, _parts, Table.NewNumber(), taken, keys, item.Path, mtu, now);
+        BoardSession session = new BoardSession(this, _parts, Table.NewNumber(), taken, keys, item.Path, mtu, now, hello.Built);
         BoardSession? old = Table.Put(session);
         // The HELLO ended the old session's link already.
         old?.Post(new StopItem(null));
@@ -285,9 +285,10 @@ public sealed class UdpGateway : BackgroundService
                                       (uint)taken.Thing.WiringCrc, taken.DeclareNow);
         session.Welcome(serverNonce, welcome, now);
         session.Start(_stopping);
-        _log.LogInformation("controller {Thing} is online ({Chip}, firmware {Firmware}, boot {Boot}, session {Session}{Via})",
+        _log.LogInformation("controller {Thing} is online ({Chip}, firmware {Firmware}, boot {Boot}, session {Session}{Via}{Draws})",
                             taken.Thing.Id, taken.Thing.Chip, taken.Thing.Firmware, hello.Boot, session.Number,
-                            item.Path.Gateway is null ? "" : ", through " + item.Path.Gateway.ThingId);
+                            item.Path.Gateway is null ? "" : ", through " + item.Path.Gateway.ThingId,
+                            hello.Built.Count == 0 ? "" : ", draws " + string.Join(", ", hello.Built.Select(b => b.Device)) + " itself");
     }
 
     private async Task Ticks(CancellationToken stop)

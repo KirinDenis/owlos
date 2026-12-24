@@ -9,7 +9,7 @@ public sealed record StartMessage(byte Transfer, TransferKind Kind, byte Device,
     {
         byte transfer = r.U8();
         byte kind = r.U8();
-        if (kind != (byte)TransferKind.Wiring && kind != (byte)TransferKind.Frame)
+        if (kind < (byte)TransferKind.Wiring || kind > (byte)TransferKind.Histories)
         {
             throw new ProtocolException($"No transfer kind {kind}.");
         }

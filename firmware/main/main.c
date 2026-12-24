@@ -1,13 +1,15 @@
 // The OWLOS firmware (docs/ARCHITECTURE.md): one firmware for every board. A board knows only its WiFi and
 // its server - the setup line, given over the USB cable; what it runs - sensors, actuators, displays and
 // their pins - is the wiring the server sends, as a person set it in the panel. The owl task owns the
-// protocol's link (owl_proto), the devices and the displays, and does it all in turn: nothing is shared.
+// protocol's link (owl_proto), the devices and the displays, and does it all in turn: nothing is shared. A
+// firmware built with screens of its own (built.c) draws those displays itself.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "board.h"
+#include "build_id.h"
 #include "esp_chip_info.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -17,7 +19,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "owl_crc.h"
-#include "owl_version.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
@@ -114,6 +115,7 @@ static void run_wiring(const owl_wiring *w, uint32_t crc)
     uint8_t displays[OWL_MAX_DISPLAYS];
     int n = owl_node_displays(&node, displays, OWL_MAX_DISPLAYS);
     owl_link_displays(&link_, displays, n);
+    built_wiring(&node, &link_);
     status.devices = (uint8_t)node.wiring.count;
     ESP_LOGI(TAG, "wiring: %d devices", node.wiring.count);
 }
@@ -134,6 +136,7 @@ static uint8_t keep_wiring(void *ctx, const uint8_t *bytes, size_t len, uint32_t
 static bool frame_begin(void *ctx, uint8_t device, uint32_t *pixels)
 {
     (void)ctx;
+    built_frame(device);                    // the server draws this display from now on
     return screens_frame_begin(&node, device, pixels);
 }
 
@@ -147,6 +150,25 @@ static void frame_end(void *ctx, uint8_t device, bool kept)
 {
     (void)ctx;
     screens_frame_end(device, kept);
+}
+
+static uint8_t keep_screen(void *ctx, uint8_t device, const uint8_t *bytes, size_t len, uint32_t crc)
+{
+    (void)ctx;
+    (void)crc;
+    return built_settings(device, bytes, len);
+}
+
+static uint8_t keep_values(void *ctx, uint8_t device, const uint8_t *bytes, size_t len)
+{
+    (void)ctx;
+    return built_values(&link_, device, bytes, len, now_ms());
+}
+
+static uint8_t keep_histories(void *ctx, uint8_t device, const uint8_t *bytes, size_t len)
+{
+    (void)ctx;
+    return built_histories(device, bytes, len);
 }
 
 static void restart(void *ctx)
@@ -231,6 +253,7 @@ static void owl_task(void *arg)
         if (status.setup && link_.stage != OWL_LINK_OFF) {
             owl_link_tick(&link_, now);
         }
+        built_tick(&node, &link_, now);
         if (was_stage == OWL_LINK_SESSION && link_.stage != OWL_LINK_SESSION) {
             net_look_again();               // the server was lost: maybe it moved
         }
@@ -260,7 +283,7 @@ void app_main(void)
 
     owl_link_init(&link_);
     link_.chip = CONFIG_IDF_TARGET;
-    link_.firmware = OWLOS_VERSION;
+    link_.firmware = OWL_FIRMWARE;
     link_.board = s_board;
     memcpy(link_.mac, mac, 6);
     link_.boot = store_next_boot();
@@ -275,7 +298,13 @@ void app_main(void)
     link_.hooks.frame_pixels = frame_pixels;
     link_.hooks.frame_end = frame_end;
     link_.hooks.restart = restart;
-    ESP_LOGI(TAG, "OWLOS %s on %s, start %u", OWLOS_VERSION, s_board, (unsigned)link_.boot);
+    built_start(&link_);
+    if (link_.built_count > 0) {
+        link_.hooks.screen = keep_screen;
+        link_.hooks.screen_values = keep_values;
+        link_.hooks.screen_histories = keep_histories;
+    }
+    ESP_LOGI(TAG, "OWLOS %s on %s, start %u", OWL_FIRMWARE, s_board, (unsigned)link_.boot);
 
     net_start();
     xTaskCreate(owl_task, "owl", 8192, NULL, 5, NULL);

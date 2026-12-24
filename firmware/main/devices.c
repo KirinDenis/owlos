@@ -1,7 +1,9 @@
 // The wiring's sensors and actuators (catalog/drivers.json): each device's driver started on its pins with
 // its options, read on its own clock, its writable values carried out the moment the server sets them. A
 // device that does not answer says so in its `state` and is asked again on its clock; the others go on.
-// Displays are screens.c's; a partner board on a UART (step 11 of the plan) says no_answer for now.
+// Displays are screens.c's; a partner board on a UART (step 11 of the plan) says no_answer for now. A
+// CCS811 is told the temperature and humidity of another sensor of the wiring, and says warming_up while
+// its numbers settle.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +25,8 @@
 static const char *TAG = "devices";
 
 typedef enum {
-    K_NONE, K_DHT, K_DS18B20, K_BME280, K_SHT3X, K_BH1750, K_ANALOG, K_BUTTON, K_MOTION,
+    K_NONE, K_DHT, K_DS18B20, K_BME280, K_SHT3X, K_BH1750, K_CCS811, K_HDC1080, K_ADS1X15, K_ANALOG,
+    K_BUTTON, K_MOTION,
     K_RELAY, K_LED, K_WS2812, K_BUZZER, K_SERVO, K_PARTNER, K_DISPLAY,
 } kind_t;
 
@@ -36,6 +39,7 @@ typedef struct {
     uint64_t next;                           // its next reading
     uint32_t every;                          // ms between readings
     int fails;                               // readings in a row that did not come
+    uint64_t good;                           // its last reading that came; 0: none yet
     bool begun;                              // an I2C sensor answered its start
     bool asked;                              // a measurement asked for, to be read on the next turn
     bool invert;
@@ -53,6 +57,11 @@ typedef struct {
     uint8_t *grb;
     int count;
     bme_cal cal;
+    int channel;                             // ADS1x15: its input, A0..A3
+    int range;                               // ADS1x15: its full scale, 0..5
+    uint64_t warm;                           // CCS811: its numbers are settled from here on
+    uint64_t told;                           // CCS811: when it was last told the air it counts in
+    int waits;                               // CCS811: reads in a row with no new result
     adc_channel_t adc;
     adc_cali_handle_t cali;
 } run_t;
@@ -187,10 +196,11 @@ static const owl_value *value_of(owl_node *n, int d, const char *name)
 }
 
 /* a reading came, or did not: three in a row that did not come is a sensor that does not answer */
-static void reading(owl_node *n, int d, run_t *r, bool ok)
+static void reading(owl_node *n, int d, run_t *r, uint64_t now, bool ok)
 {
     if (ok) {
         r->fails = 0;
+        r->good = now;
         say_state(n, d, "ok");
     } else if (++r->fails >= 3) {
         say_state(n, d, "no_answer");
@@ -251,7 +261,8 @@ static kind_t kind_of(const char *driver)
         kind_t kind;
     } kinds[] = {
         { "dht", K_DHT }, { "ds18b20", K_DS18B20 }, { "bme280", K_BME280 }, { "sht3x", K_SHT3X },
-        { "bh1750", K_BH1750 }, { "analog", K_ANALOG }, { "button", K_BUTTON }, { "motion", K_MOTION },
+        { "bh1750", K_BH1750 }, { "ccs811", K_CCS811 }, { "hdc1080", K_HDC1080 }, { "ads1x15", K_ADS1X15 },
+        { "analog", K_ANALOG }, { "button", K_BUTTON }, { "motion", K_MOTION },
         { "relay", K_RELAY }, { "led", K_LED }, { "ws2812", K_WS2812 }, { "buzzer", K_BUZZER },
         { "servo", K_SERVO }, { "partner", K_PARTNER },
     };
@@ -299,8 +310,13 @@ static bool start_one(owl_node *n, int d, run_t *r, uint64_t now)
     case K_BME280:
     case K_SHT3X:
     case K_BH1750:
+    case K_CCS811:
+    case K_HDC1080:
+    case K_ADS1X15:
         r->bus = i2c_bus_on(owl_device_pin(dev, "sda"), owl_device_pin(dev, "scl"));
         r->addr = (uint8_t)owl_node_option(n, d, "address", 0);
+        r->channel = (int)owl_node_option(n, d, "channel", 0);
+        r->range = (int)owl_node_option(n, d, "range", 0);
         return r->bus != NULL && r->addr != 0;
     case K_ANALOG: {
         r->pin = owl_device_pin(dev, "in");
@@ -507,6 +523,45 @@ void devices_stop(owl_node *n)
 
 /* -- every turn ------------------------------------------------------------------------------------------ */
 
+#define CCS_WARM_MS (20 * 60 * 1000)        // the CCS811's first 20 minutes: its numbers still settle
+#define CCS_TELL_MS 60000                    // it is told the air it counts in once a minute
+#define CLIMATE_MS 120000                    // a temperature and humidity read longer ago are not told
+
+/* a device of the wiring that reads both a temperature and a humidity, and read them lately */
+static bool climate_of(owl_node *n, int k, uint64_t now)
+{
+    const run_t *o = &s_run[k];
+    if (!o->on || o->good == 0 || now - o->good > CLIMATE_MS || (o->kind == K_BME280 && !o->cal.humidity)) {
+        return false;
+    }
+    const owl_value *t = value_of(n, k, "temperature");
+    const owl_value *h = value_of(n, k, "humidity");
+    return t != NULL && h != NULL && t->type == OWL_FLOAT && h->type == OWL_FLOAT;
+}
+
+/* The CCS811 counts better told the air's temperature and humidity: those of a sensor on its own I2C bus
+ * (it sits by it), else of any other on the controller. None at all: it counts in 25 C and 50 %. */
+static void tell_climate(owl_node *n, int d, run_t *r, uint64_t now)
+{
+    int by = -1;
+    for (int k = 0; k < n->wiring.count && k < OWL_MAX_DEVICES; k++) {
+        if (k == d || !climate_of(n, k, now)) {
+            continue;
+        }
+        if (s_run[k].bus == r->bus) {
+            by = k;
+            break;
+        }
+        if (by < 0) {
+            by = k;
+        }
+    }
+    if (by >= 0) {
+        ccs_climate(r->bus, r->addr, value_of(n, by, "temperature")->v.f, value_of(n, by, "humidity")->v.f);
+        r->told = now;
+    }
+}
+
 static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
 {
     float a;
@@ -518,9 +573,9 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
         if (dht_read(r->pin, r->model, &a, &b)) {
             set_float(n, d, "temperature", a);
             set_float(n, d, "humidity", b);
-            reading(n, d, r, true);
+            reading(n, d, r, now, true);
         } else {
-            reading(n, d, r, false);
+            reading(n, d, r, now, false);
         }
         break;
     case K_DS18B20:
@@ -529,7 +584,7 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
             if (r->asked) {
                 r->next = now + 800;         // its conversion: 750 ms
             } else {
-                reading(n, d, r, false);
+                reading(n, d, r, now, false);
             }
         } else {
             r->asked = false;
@@ -537,7 +592,7 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
             if (ok) {
                 set_float(n, d, "temperature", a);
             }
-            reading(n, d, r, ok);
+            reading(n, d, r, now, ok);
             r->next = now + (r->every > 800 ? r->every - 800 : 200);
         }
         break;
@@ -547,7 +602,7 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
             if (r->begun) {
                 r->next = now + 1000;        // its filter's first readings
             } else {
-                reading(n, d, r, false);
+                reading(n, d, r, now, false);
             }
         } else if (bme_read(r->bus, r->addr, &r->cal, &a, &b, &c)) {
             set_float(n, d, "temperature", a);
@@ -555,9 +610,9 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
             if (r->cal.humidity) {
                 set_float(n, d, "humidity", c);
             }
-            reading(n, d, r, true);
+            reading(n, d, r, now, true);
         } else {
-            reading(n, d, r, false);
+            reading(n, d, r, now, false);
         }
         break;
     case K_SHT3X:
@@ -566,7 +621,7 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
             if (r->asked) {
                 r->next = now + 20;          // its measurement: 15 ms
             } else {
-                reading(n, d, r, false);
+                reading(n, d, r, now, false);
             }
         } else {
             r->asked = false;
@@ -575,7 +630,7 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
                 set_float(n, d, "temperature", a);
                 set_float(n, d, "humidity", b);
             }
-            reading(n, d, r, ok);
+            reading(n, d, r, now, ok);
             r->next = now + (r->every > 20 ? r->every - 20 : 20);
         }
         break;
@@ -585,15 +640,84 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
             if (r->begun) {
                 r->next = now + 200;         // its first measurement: 120 ms
             } else {
-                reading(n, d, r, false);
+                reading(n, d, r, now, false);
             }
         } else if (bh_read(r->bus, r->addr, &a)) {
             set_float(n, d, "light", a);
-            reading(n, d, r, true);
+            reading(n, d, r, now, true);
         } else {
-            reading(n, d, r, false);
+            reading(n, d, r, now, false);
         }
         break;
+    case K_CCS811: {
+        if (!r->begun) {
+            r->begun = ccs_begin(r->bus, r->addr);
+            if (r->begun) {
+                r->warm = now + CCS_WARM_MS;
+                r->told = 0;
+                r->waits = 0;
+                r->next = now + 1100;        // its first result: a second on
+            } else {
+                reading(n, d, r, now, false);
+            }
+            break;
+        }
+        uint16_t co2 = 0;
+        uint16_t voc = 0;
+        int got = ccs_read(r->bus, r->addr, &co2, &voc);
+        if (got == 0 && ++r->waits <= 10) {
+            r->next = now + 300;             // no new result yet: asked again soon, for three seconds at most
+            break;
+        }
+        r->waits = 0;
+        if (got == 1) {
+            set_int(n, d, "eco2", co2);
+            set_int(n, d, "tvoc", voc);
+        }
+        reading(n, d, r, now, got == 1);
+        if (got == 1 && now < r->warm) {
+            say_state(n, d, "warming_up");
+        }
+        if (got == 1 && (r->told == 0 || now - r->told >= CCS_TELL_MS)) {
+            tell_climate(n, d, r, now);
+        }
+        break;
+    }
+    case K_HDC1080:
+        if (!r->begun) {
+            r->begun = hdc_begin(r->bus, r->addr);
+            if (!r->begun) {
+                reading(n, d, r, now, false);
+                break;
+            }
+        }
+        if (!r->asked) {
+            r->asked = hdc_start(r->bus, r->addr);
+            if (r->asked) {
+                r->next = now + 20;          // its measurement: 13 ms
+            } else {
+                reading(n, d, r, now, false);
+            }
+        } else {
+            r->asked = false;
+            bool ok = hdc_read(r->bus, r->addr, &a, &b);
+            if (ok) {
+                set_float(n, d, "temperature", a);
+                set_float(n, d, "humidity", b);
+            }
+            reading(n, d, r, now, ok);
+            r->next = now + (r->every > 20 ? r->every - 20 : 20);
+        }
+        break;
+    case K_ADS1X15: {
+        /* the whole conversion in one go: devices on other inputs of the same chip ask it one after another */
+        bool ok = ads_read(r->bus, r->addr, r->channel, r->range, &a);
+        if (ok) {
+            set_float(n, d, "volts", a);
+        }
+        reading(n, d, r, now, ok);
+        break;
+    }
     case K_ANALOG: {
         int raw = 0;
         bool ok = adc_oneshot_read(s_adc1, r->adc, &raw) == ESP_OK;
@@ -604,7 +728,7 @@ static void read_now(owl_node *n, int d, run_t *r, uint64_t now)
                 set_float(n, d, "volts", (float)mv / 1000.0f);
             }
         }
-        reading(n, d, r, ok);
+        reading(n, d, r, now, ok);
         break;
     }
     default:
@@ -634,6 +758,18 @@ static void watch_input(owl_node *n, int d, run_t *r, uint64_t now)
     } else {
         set_bool(n, d, "motion", level == 1);
     }
+}
+
+int32_t devices_age(int device, uint64_t now)
+{
+    if (device < 0 || device >= OWL_MAX_DEVICES || !s_run[device].on) {
+        return -1;
+    }
+    const run_t *r = &s_run[device];
+    if (r->kind < K_DHT || r->kind > K_ANALOG) {
+        return 0;                            // an input or an actuator: what it says is what it is now
+    }
+    return r->good == 0 ? -1 : (int32_t)((now - r->good) / 1000);
 }
 
 void devices_tick(owl_node *n, uint64_t now, bool online)

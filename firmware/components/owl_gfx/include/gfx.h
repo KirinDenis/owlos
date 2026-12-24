@@ -156,6 +156,32 @@ void gfx_poly(canvas_t *cv, const float *xy, int n, uint32_t c, int a);
 void gfx_arc(canvas_t *cv, float cx, float cy, float r, float deg0, float deg1, float w,
              uint32_t c, int a);
 
+/* an annular sector, anti-aliased on all four edges: radii r0..r1, degrees d0..d1 (0 = up, clockwise, d1 > d0, a
+ * span of 360 or more is the whole ring). OWLOS Air Quality UI's (README.md). The effects come in fx (NULL = none):
+ *   fade    alpha rises along the arc from (1 - fade) at d0 to 1 at d1: a comet tail. negative: bright at d0
+ *   add     light is added (glows), not mixed
+ *   dashes  > 0: so many dashes around the full circle, duty of them lit, turned by phase degrees
+ *   glint   a brighter spot at that angle, glint_w degrees wide, glint_gain times brighter at its middle;
+ *           glint_w 0 = none */
+typedef struct {
+    float fade;
+    int   add;
+    int   dashes;
+    float duty, phase;
+    float glint, glint_w, glint_gain;
+} sector_fx_t;
+void gfx_sector(canvas_t *cv, float cx, float cy, float r0, float r1, float d0, float d1,
+                uint32_t c, int a, const sector_fx_t *fx);
+// sin and cos of degrees, 0 = up the way gfx_sector counts: x = sin, y = -cos
+void gfx_sincos(float deg, float *s, float *c);
+
 /* dither the strip to RGB565 into out (w * h of them). swap: high byte first, as the SPI panels want;
  * 0: the chip's own order, as the RGB bus reads it */
 void gfx_pack565(const canvas_t *cv, uint16_t *out, int swap);
+
+/* a one-colour panel (an SSD1306) lights a pixel of this 5-6-5 colour when its light - red and blue twice,
+ * green once: 187 at most - is half of that or more. The panel's driver and the panel's twin go by it */
+static inline int gfx_lit565(uint16_t c)
+{
+    return ((c >> 11) & 31) * 2 + ((c >> 5) & 63) + (c & 31) * 2 >= 94;
+}

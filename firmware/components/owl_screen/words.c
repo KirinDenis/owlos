@@ -44,7 +44,7 @@ int words_decimals(const char *unit_code, double value)
     if (strcmp(unit_code, "C") == 0) {
         return 1;
     }
-    static const char *const WHOLE[] = { "%", "hPa", "lx", "dBm", "deg", "ms" };
+    static const char *const WHOLE[] = { "%", "hPa", "lx", "dBm", "deg", "ms", "ppm", "ppb" };
     for (int i = 0; i < (int)(sizeof WHOLE / sizeof WHOLE[0]); i++) {
         if (strcmp(unit_code, WHOLE[i]) == 0) {
             return 0;

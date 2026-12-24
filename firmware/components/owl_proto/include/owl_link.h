@@ -1,7 +1,7 @@
 // A controller's side of the protocol (docs/PROTOCOL.md): HELLO until a
 // WELCOME, then the session - DECLARE when asked, REPORT and PING on their
-// clocks, SET and CONFIG carried out, a wiring or a display's frame taken in
-// by a transfer. The C twin of server/tests/FakeBoard's BoardClient: the same
+// clocks, SET and CONFIG carried out, a wiring, a display's frame or the
+// settings of a screen it draws itself taken in by a transfer. The C twin of server/tests/FakeBoard's BoardClient: the same
 // steps in the same order.
 //
 // One owner: the caller gives it every datagram (owl_link_packet) and calls
@@ -45,6 +45,11 @@ typedef struct {
     bool (*frame_begin)(void *ctx, uint8_t device, uint32_t *pixels);
     void (*frame_pixels)(void *ctx, uint8_t device, const uint16_t *px, size_t n);
     void (*frame_end)(void *ctx, uint8_t device, bool kept);
+    /** The settings of a screen this display draws itself came whole: OWL_DONE_KEPT once they are kept, else OWL_DONE_UNUSABLE. */
+    uint8_t (*screen)(void *ctx, uint8_t device, const uint8_t *bytes, size_t len, uint32_t crc);
+    /** Its other controllers' values, its histories (docs/PROTOCOL.md 8.2, 8.3): as screen. NULL: a firmware with no screen of its own. */
+    uint8_t (*screen_values)(void *ctx, uint8_t device, const uint8_t *bytes, size_t len);
+    uint8_t (*screen_histories)(void *ctx, uint8_t device, const uint8_t *bytes, size_t len);
     /** CONFIG with RESTART, once its ACK is sent. */
     void (*restart)(void *ctx);
     /** Something happened, in a few words, for the log. */
@@ -71,6 +76,10 @@ typedef struct {
     uint16_t mtu;
     uint32_t wiring_crc;        // of the wiring it runs, as HELLO says it; 0: none (an empty wiring too)
     uint32_t wiring_bytes_crc;  // the CRC32 of that wiring's bytes, empty or not; 0: none kept
+    // the displays its firmware draws itself, as HELLO names them: each one's device id and layout key
+    int built_count;
+    const char *built_device[OWL_MAX_DISPLAYS];
+    uint32_t built_key[OWL_MAX_DISPLAYS];
     owl_values *values;
     owl_hooks hooks;
 
@@ -128,13 +137,13 @@ typedef struct {
     uint32_t tr_filled;
     uint32_t tr_running;
     bool tr_frame_good;
-    uint8_t *tr_bytes;          // a wiring's bytes, or a frame's work memory
+    uint8_t *tr_bytes;          // a wiring's or a screen's bytes, or a frame's work memory
     owl_frame frame;
     bool done_on;
     uint8_t done_transfer;
     uint8_t done_result;
 
-    // what each display shows
+    // what each display shows: the CRC32 of its frame, or of the settings of the screen it draws itself
     int display_count;
     uint8_t display_device[OWL_MAX_DISPLAYS];
     uint32_t display_crc[OWL_MAX_DISPLAYS];
@@ -150,6 +159,7 @@ typedef struct {
     uint32_t retries;
     uint32_t wirings;
     uint32_t frames;
+    uint32_t screens;
 } owl_link;
 
 /** A link that has said nothing yet; then fill who it is and its hooks, and call owl_link_start. */
@@ -166,6 +176,9 @@ void owl_link_tick(owl_link *l, uint64_t now);
 
 /** The displays of the wiring it runs, by their places in it: none shows a frame yet. */
 void owl_link_displays(owl_link *l, const uint8_t *devices, int count);
+
+/** What a display shows now, as its PING says it: a screen it draws itself, by the CRC32 of the settings it runs. */
+void owl_link_display_shows(owl_link *l, uint8_t device, uint32_t crc);
 
 /** Leaving: a PING with BYE, so the server ends the link at once. */
 void owl_link_bye(owl_link *l, uint64_t now);

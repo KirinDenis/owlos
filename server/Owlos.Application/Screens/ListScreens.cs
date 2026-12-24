@@ -38,7 +38,7 @@ public sealed class ListScreens
             foreach (Display d in displays)
             {
                 screens.TryGetValue(d.Device.Id, out Screen? screen);
-                views.Add(ScreenViews.Of(t, d, screen, _frames.Drawn(t.Id, d.Device.Id), _frames.Shown(t.Id, d.Device.Id), online));
+                views.Add(ScreenViews.Of(t, d, screen, _frames.Drawn(t.Id, d.Device.Id), _frames.Shown(t.Id, d.Device.Id), _frames.Drawing(t.Id, d.Device.Id), online));
             }
         }
 

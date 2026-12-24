@@ -11,6 +11,7 @@ import { api, ApiError } from "../api.js";
 import * as fmt from "../format.js";
 import * as live from "../live.js";
 import { shell, say } from "../shell.js";
+import { twin } from "../twin.js";
 
 const main = byId("main");
 // A small display is shown at whole pixels, two or three times its size, up to about this wide.
@@ -36,9 +37,17 @@ for (const kind of ["online", "offline", "wiring_taken", "removed"]) {
 }
 
 live.on("dashboard", () => later("all", load, 300));
-live.onAgain(() => later("all", load, 100));
+live.onAgain(() => {
+  // the events of the gap are gone: the twins read their state again too
+  cards.forEach((c) => c.again());
+  later("all", load, 100);
+});
 // "Since" words grow with the time.
 setInterval(() => cards.forEach((c) => c.state()), 30000);
+// The twins of the screens their controllers draw: a value of theirs as it comes, and a look each second, as the
+// controller looks (the clock turns, a value from another controller grows old).
+live.on("value", (e) => cards.forEach((c) => c.value(e)));
+setInterval(() => cards.forEach((c) => c.tick()), 1000);
 
 async function load() {
   try {
@@ -102,7 +111,8 @@ function draw() {
 
   fill(main,
     h("p", { class: "owl-muted owl-lead" },
-      "The server draws each picture and sends it to the display's controller, which only shows it: choose a dashboard, or the clock."),
+      "The server draws each picture and sends it to the display's controller; a controller built with its screen draws it itself. " +
+      "Choose a dashboard, or the clock."),
     list);
   if (focused && byId(focused)) {
     byId(focused).focus();
@@ -138,6 +148,9 @@ function screenCard(v) {
   const id = key(v.thingId, v.device);
   const picture = h("img", { class: "owl-glass-picture", alt: "" });
   const glass = h("div", { class: "owl-glass" }, picture);
+  // A screen its controller draws itself is drawn here too, by the controller's own C (js/twin.js), from what the
+  // controller has; the server's picture shows until the twin has drawn, and stays when this browser cannot run one.
+  const face = { twin: null, canvas: null, starting: false, none: false, drawn: false, read: null, reads: 0 };
   const heading = h("h2", { id: `${id}-name` });
   const about = h("p", { class: "owl-muted owl-small mb-0" });
   const stateLine = h("p", { class: "owl-screen-state owl-small mb-0", id: `${id}-state` });
@@ -243,10 +256,15 @@ function screenCard(v) {
     picture.classList.toggle("is-pixels", scale >= 2);
     glass.classList.toggle("is-round", view.round);
     picture.alt = `What ${name} shows`;
-    const src = `/api/things/${view.thingId}/screens/${encodeURIComponent(view.device)}/picture.png?v=${view.picture || "new"}`;
-    if (picture.getAttribute("src") !== src) {
-      picture.src = src;
+    twinPaint(name, scale);
+    if (!(twinned() && face.drawn)) {
+      const src = `/api/things/${view.thingId}/screens/${encodeURIComponent(view.device)}/picture.png?v=${view.picture || "new"}`;
+      if (picture.getAttribute("src") !== src) {
+        picture.src = src;
+      }
     }
+
+    show();
 
     const showsKey = JSON.stringify(boards.map((b) => [b.id, b.name]));
     if (painted.shows !== showsKey) {
@@ -302,6 +320,96 @@ function screenCard(v) {
     }
   }
 
+  function twinned() {
+    return view.drawnBy === "controller" && !face.none;
+  }
+
+  // The twin started once; its state read again when what it draws from changes (view.twin: the wiring, the screen
+  // chosen, what the server sends the controller for it) - the controller's own values come with the live events.
+  // Another screen, drawn by the server: its picture again.
+  function twinPaint(name, scale) {
+    if (!twinned()) {
+      if (face.drawn) {
+        face.drawn = false;
+        face.read = null;
+        face.twin.again();
+      }
+
+      return;
+    }
+
+    if (!face.twin) {
+      if (!face.starting) {
+        startTwin();
+      }
+
+      return;
+    }
+
+    face.canvas.style.width = `${view.width * scale}px`;
+    face.canvas.classList.toggle("is-pixels", scale >= 2);
+    face.canvas.setAttribute("aria-label", `What ${name} shows`);
+    if (face.read !== view.twin) {
+      readTwin();
+    }
+  }
+
+  async function startTwin() {
+    face.starting = true;
+    const t = await twin();
+    face.starting = false;
+    if (!t) {
+      face.none = true;
+      return;
+    }
+
+    face.twin = t;
+    face.canvas = h("canvas", { class: "owl-glass-picture", role: "img" });
+    paint();
+  }
+
+  async function readTwin() {
+    face.read = view.twin;
+    const n = ++face.reads;
+    try {
+      const got = await api.get(`/api/things/${view.thingId}/screens/${encodeURIComponent(view.device)}/twin`);
+      if (n === face.reads && twinned()) {
+        face.twin.take(got);
+        tick();
+      }
+    } catch {
+      if (n === face.reads) {
+        face.read = null;           // read again with the card's next view
+      }
+    }
+  }
+
+  // The canvas in the glass once the twin has drawn on it, else the server's picture.
+  function show() {
+    const want = twinned() && face.drawn ? face.canvas : picture;
+    if (glass.firstChild !== want) {
+      glass.replaceChildren(want);
+    }
+  }
+
+  function tick() {
+    if (!twinned() || !face.twin) {
+      return;
+    }
+
+    face.twin.online = view.online;
+    if (face.twin.paint(face.canvas) && !face.drawn) {
+      face.drawn = true;
+      show();
+    }
+  }
+
+  function value(e) {
+    if (e.thing === view.thingId && twinned() && face.twin) {
+      face.twin.value(e.driver, e.name, e.value, Date.parse(e.at));
+    }
+  }
+
   paint();
   return {
     el,
@@ -310,17 +418,30 @@ function screenCard(v) {
       paint();
     },
     state,
+    tick,
+    value,
+    again() {
+      face.read = null;
+    },
   };
 }
 
 /** How a display stands, as a dot and words: the shape of the dot says it too. */
 function stateWords(v) {
   const size = v.bytes ? ` A picture of ${fmt.bytes(v.bytes)}.` : "";
+  const since = v.shownSince ? ` since ${fmt.moment(new Date(v.shownSince))}` : "";
+  // A controller built with this screen draws it itself: the server sends it only the screen's settings.
+  const itself = v.drawnBy === "controller";
+  const older = v.rebuild ? " Its firmware holds an older layout of this screen: the server draws it until the controller is built again." : "";
   switch (v.state) {
     case "shown":
-      return [dot("is-online"), `Shows this picture${v.shownSince ? ` since ${fmt.moment(new Date(v.shownSince))}` : ""}.${size}`];
+      return itself
+        ? [dot("is-online"), `Its controller draws this screen itself${since}, as its firmware was built.`]
+        : [dot("is-online"), `Shows this picture${since}.${size}${older}`];
     case "sending":
-      return [dot("is-sending"), `Sending the new picture to the controller.${size}`];
+      return itself
+        ? [dot("is-sending"), "Sending the screen's new settings to the controller, which draws it itself."]
+        : [dot("is-sending"), `Sending the new picture to the controller.${size}${older}`];
     case "offline":
       return [dot("is-offline"), "The controller is offline: the display keeps the last picture it got."];
     case "wiring":

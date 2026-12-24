@@ -1,37 +1,31 @@
-/* tiles: one tile of a screen drawn in its rectangle as the server draws it (server/Owlos.Render/TileArt.cs):
- * the label small and quiet at the top (a stale value's age on its right), then what its kind shows, and a
- * line of words at the foot. What has no room is left out (the foot first, then the day), never squeezed */
+/* tiles: one tile of a screen drawn in its cell, in the Air Quality UI's look (README.md). Its name small at the
+ * top in the HUD font, a note on the right of it (a stale value's age, a graph's span, a unit that has no room
+ * beside its number), then what its kind shows, its number standing on the golden line, and a line of words at
+ * the foot. What has no room is left out (the foot first, then the day), never squeezed. */
 #pragma once
 #include <stdbool.h>
 
-#include "owl_screen.h"
+#include "look.h"
 
-/* the picture's colours, each with one meaning (server/Owlos.Render/Ink.cs) */
+/* what every tile of a screen shares */
 typedef struct {
-    bool mono;
-    uint32_t back;      /* behind everything */
-    uint32_t tile;      /* a tile's surface */
-    uint32_t text;      /* what a tile is for */
-    uint32_t muted;     /* the words round it; a stale value */
-    uint32_t grid;      /* a graph's lines, a switch's track when off, a gauge's empty arc */
-    uint32_t series;    /* a value's line, a switch on, a gauge filled */
-    uint32_t band;      /* a value's lowest to highest under its line */
-    int band_alpha;     /* 0 to 256 */
-} tiles_ink;
-
-extern const tiles_ink TILES_COLOUR;
-extern const tiles_ink TILES_MONO;
-
-/* what every tile of a screen shares, and the one being drawn */
-typedef struct {
-    canvas_t *cv;               /* the strip, cut to the tile's rows */
+    canvas_t *cv;               /* the strip, cut to the tile's rows and the free ones under it */
     const owl_picture *picture;
-    const tiles_ink *ink;
-    bool alone;                 /* the one tile on the whole grid */
-    bool centred;               /* alone on a round display: its words on the middle line, as on a watch */
-    float label;                /* the small words' size */
-    float pad;
-    float radius;
+    const look_ink *ink;
+    bool lone;                  /* the one tile on the whole grid */
+    bool centred;               /* lone on a round display: its words on the middle line, as on a watch */
+    bool band;                  /* the screen's band says the link, so the clock does not */
+    int pad;
+    int title;                  /* MICRO's scale for the names: 1 or 2 */
 } tiles_art;
 
-void tiles_draw(const tiles_art *art, const owl_tile *t, float x0, float y0, float x1, float y1);
+/* a tile's cell in whole pixels, and the rows free under it */
+typedef struct {
+    int x;
+    int y;
+    int w;
+    int h;
+    int below;
+} tiles_cell;
+
+void tiles_draw(const tiles_art *art, const owl_tile *t, tiles_cell c);

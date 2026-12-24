@@ -10,8 +10,10 @@ namespace Owlos.Server.Boards;
 /// again when what it shows changes - a value, a controller going offline, a
 /// wish still open - at most once in Screens:DrawEverySeconds; at once when
 /// the person chooses what it shows or changes a dashboard, and when the
-/// controller comes online or takes a new wiring; at each new minute when it
-/// tells the time; and every Screens:GraphEveryMinutes for its history. A
+/// controller comes online or takes a new wiring, and when its session finds
+/// that its firmware holds a screen for the display (what only the server knows
+/// for it is made then); at each new minute when it tells the time; and every
+/// Screens:GraphEveryMinutes for its history. A
 /// picture that comes out the same as the last is no news: only a new one is
 /// sent to the display.
 /// </summary>
@@ -251,6 +253,11 @@ public sealed class ScreenWorker : BackgroundService
 
         DrawnScreen? drawn = _frames.Drawn(thingId, d.Device.Id);
         if (drawn is null || drawn.Frame.Width != d.Width || drawn.Frame.Height != d.Height)
+        {
+            return true;
+        }
+
+        if (drawn.Build is { Values: null } && _frames.Drawing(thingId, d.Device.Id) is { Built: true })
         {
             return true;
         }

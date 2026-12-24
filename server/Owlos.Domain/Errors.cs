@@ -34,4 +34,5 @@ public static class Errors
     public const string BadWiring = "bad_wiring";         // a wiring the chip cannot run: a pin it has not, a pin twice, a missing pin
     public const string BadDashboard = "bad_dashboard";   // tiles off the grid or on top of each other, a value that is not there
     public const string NoKey = "no_key";                 // a thing made before the UDP protocol: it needs a new token first
+    public const string NoBuilds = "no_builds";           // this server builds no firmware: its ESP-IDF or its sources are not set up
 }

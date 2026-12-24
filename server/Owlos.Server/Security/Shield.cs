@@ -78,10 +78,12 @@ public sealed class Shield
     /// <summary>
     /// The site's own pages and nothing else: scripts, styles and calls to
     /// this site only, pictures also from data: and blob: (a graph saved as a
-    /// picture), never in a frame of another site.
+    /// picture), never in a frame of another site. This site's WebAssembly may
+    /// run (wasm-unsafe-eval: a module compiled, never a string run as code):
+    /// the screens' twin (docs/ARCHITECTURE.md 11.3).
     /// </summary>
     public const string DefaultCsp =
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
         "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
     /// <summary>A blocked address gets nothing but "blocked", and when it ends.</summary>

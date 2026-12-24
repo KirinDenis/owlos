@@ -34,6 +34,7 @@ public sealed class OwlosDb : DbContext
     public DbSet<ThingLink> Links => Set<ThingLink>();
     public DbSet<Dashboard> Dashboards => Set<Dashboard>();
     public DbSet<Screen> Screens => Set<Screen>();
+    public DbSet<FirmwareBuild> FirmwareBuilds => Set<FirmwareBuild>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
@@ -51,6 +52,7 @@ public sealed class OwlosDb : DbContext
         MapLinks(model.Entity<ThingLink>());
         MapDashboards(model.Entity<Dashboard>());
         MapScreens(model.Entity<Screen>());
+        MapFirmwareBuilds(model.Entity<FirmwareBuild>());
     }
 
     /// <summary>A person. No e-mail address: only its key (README.md 2). A deleted account has no key.</summary>
@@ -321,5 +323,35 @@ public sealed class OwlosDb : DbContext
         e.HasOne<Thing>().WithMany().HasForeignKey(s => s.ThingId).OnDelete(DeleteBehavior.Cascade);
         e.HasOne<Dashboard>().WithMany().HasForeignKey(s => s.DashboardId).OnDelete(DeleteBehavior.SetNull);
         e.HasIndex(s => s.DashboardId).HasDatabaseName("screens_dashboard");
+    }
+
+    /// <summary>
+    /// The firmware the server built (docs/ARCHITECTURE.md 11.4, 11.5): who built what, for which
+    /// controller, of which inputs. No foreign key to the controller: the record outlives it.
+    /// </summary>
+    private static void MapFirmwareBuilds(EntityTypeBuilder<FirmwareBuild> e)
+    {
+        e.ToTable("firmware_builds", t => t.HasCheckConstraint("firmware_builds_state", "state IN ('queued', 'running', 'done', 'failed')"));
+        e.HasKey(b => b.Id);
+        e.Property(b => b.Id).HasColumnName("id").ValueGeneratedNever();
+        e.Property(b => b.OwnerId).HasColumnName("owner_id");
+        e.Property(b => b.ThingId).HasColumnName("thing_id");
+        e.Property(b => b.Chip).HasColumnName("chip").HasMaxLength(16);
+        // SHA-256 of the sources, the chip, the ESP-IDF version and the screens, in hex
+        e.Property(b => b.Key).HasColumnName("key").HasMaxLength(FirmwareBuild.KeyLength);
+        e.Property(b => b.Version).HasColumnName("version").HasMaxLength(FirmwareBuild.MaxVersion);
+        e.Property(b => b.Commit).HasColumnName("commit").HasMaxLength(FirmwareBuild.MaxCommit);
+        e.Property(b => b.Dirty).HasColumnName("dirty");
+        e.Property(b => b.State).HasColumnName("state").HasConversion(s => Names.Of(s), s => Names.ToBuildState(s));
+        e.Property(b => b.Cached).HasColumnName("cached");
+        e.Property(b => b.Size).HasColumnName("size");
+        e.Property(b => b.Error).HasColumnName("error").HasMaxLength(FirmwareBuild.MaxError);
+        e.Property(b => b.Created).HasColumnName("created");
+        e.Property(b => b.Started).HasColumnName("started");
+        e.Property(b => b.Finished).HasColumnName("finished");
+        e.Ignore(b => b.Over);
+        e.HasOne<User>().WithMany().HasForeignKey(b => b.OwnerId).OnDelete(DeleteBehavior.Cascade);
+        e.HasIndex(b => new { b.ThingId, b.Created }).HasDatabaseName("firmware_builds_thing");
+        e.HasIndex(b => new { b.OwnerId, b.Created }).HasDatabaseName("firmware_builds_owner");
     }
 }

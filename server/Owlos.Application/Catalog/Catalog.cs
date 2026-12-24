@@ -5,11 +5,12 @@ using Owlos.Domain;
 namespace Owlos.Application;
 
 /// <summary>
-/// The drivers and the chips (catalog/, docs/ARCHITECTURE.md 3), read once at
-/// start: the server checks every wiring against them (WiringCheck), the panel
-/// builds its forms from them (GET /api/catalog). A catalog that does not
-/// hold together - a pin list that does not parse, a default an option does
-/// not allow - stops the start, naming what is wrong.
+/// The drivers, the chips and the boards OWLOS knows (catalog/,
+/// docs/ARCHITECTURE.md 3), read once at start: the server checks every wiring
+/// against them (WiringCheck), the panel builds its forms from them (GET
+/// /api/catalog). A catalog that does not hold together - a pin list that does
+/// not parse, a default an option does not allow, a board whose wiring does
+/// not fit its chip - stops the start, naming what is wrong.
 /// </summary>
 public sealed class Catalog
 {
@@ -21,27 +22,41 @@ public sealed class Catalog
 
     public IReadOnlyList<CatalogChip> Chips { get; }
     public IReadOnlyList<CatalogDriver> Drivers { get; }
+    public IReadOnlyList<CatalogBoard> Boards { get; }
 
-    public Catalog(IReadOnlyList<CatalogChip> chips, IReadOnlyList<CatalogDriver> drivers)
+    public Catalog(IReadOnlyList<CatalogChip> chips, IReadOnlyList<CatalogDriver> drivers, IReadOnlyList<CatalogBoard> boards)
     {
         Chips = chips;
         Drivers = drivers;
+        Boards = boards;
     }
 
     public CatalogChip? Chip(string? id) => Chips.FirstOrDefault(c => c.Id == id);
 
     public CatalogDriver? Driver(string? id) => Drivers.FirstOrDefault(d => d.Id == id);
 
+    public CatalogBoard? Board(string? id) => Boards.FirstOrDefault(b => b.Id == id);
+
     /// <summary>The chips a controller can be (not a partner's).</summary>
     public IEnumerable<CatalogChip> ControllerChips => Chips.Where(c => !c.Partner);
 
-    /// <summary>The two files' text, checked; InvalidDataException names the first thing wrong.</summary>
-    public static Catalog Parse(string chipsJson, string driversJson)
+    /// <summary>
+    /// The files' text, checked; InvalidDataException names the first thing
+    /// wrong. The boards are the panel's only: the firmware's tools leave them out.
+    /// </summary>
+    public static Catalog Parse(string chipsJson, string driversJson, string? boardsJson = null)
     {
         ChipsFile chips = JsonSerializer.Deserialize<ChipsFile>(chipsJson, Json) ?? throw new InvalidDataException("chips.json is empty.");
         DriversFile drivers = JsonSerializer.Deserialize<DriversFile>(driversJson, Json) ?? throw new InvalidDataException("drivers.json is empty.");
-        Catalog c = new Catalog(chips.Chips, drivers.Drivers);
+        IReadOnlyList<CatalogBoard> boards = Array.Empty<CatalogBoard>();
+        if (boardsJson is not null)
+        {
+            boards = (JsonSerializer.Deserialize<BoardsFile>(boardsJson, Json) ?? throw new InvalidDataException("boards.json is empty.")).Boards;
+        }
+
+        Catalog c = new Catalog(chips.Chips, drivers.Drivers, boards);
         c.Check();
+        c.CheckBoards();
         return c;
     }
 
@@ -91,6 +106,31 @@ public sealed class Catalog
             CheckPins(d);
             CheckOptions(d);
             CheckValues(d);
+        }
+    }
+
+    /// <summary>Every board fits its chip as a wiring the panel sent would: the same check, all its problems said.</summary>
+    private void CheckBoards()
+    {
+        HashSet<string> ids = new HashSet<string>();
+        foreach (CatalogBoard b in Boards)
+        {
+            if (!PropertyId.IsValid(b.Id) || !ids.Add(b.Id))
+            {
+                throw new InvalidDataException($"boards.json: '{b.Id}' is not a board id, or is there twice.");
+            }
+
+            if (string.IsNullOrWhiteSpace(b.Title))
+            {
+                throw new InvalidDataException($"boards.json: {b.Id} has no title.");
+            }
+
+            WiringResult r = WiringCheck.Check(this, b.Chip, b.Devices);
+            if (!r.Ok)
+            {
+                IEnumerable<string> what = r.Problems.Select(p => p.Device.Length > 0 ? $"{p.Device}: {p.Message}" : p.Message);
+                throw new InvalidDataException($"boards.json: {b.Id} does not fit its chip - {string.Join(" ", what)}");
+            }
         }
     }
 

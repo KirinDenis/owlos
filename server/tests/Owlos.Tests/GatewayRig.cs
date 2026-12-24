@@ -73,10 +73,13 @@ public sealed class GatewayRig : IAsyncDisposable
         return (r.Value!, line);
     }
 
-    /// <summary>A board on its own UDP socket, with the usual values (Usual); started unless told not to.</summary>
-    public BoardClient Board(SetupLine line, byte mac = 1, uint boot = 1, bool start = true)
+    /// <summary>A board on its own UDP socket, with the usual values (Usual); started unless told not to; screens: the ones its firmware draws itself.</summary>
+    public BoardClient Board(SetupLine line, byte mac = 1, uint boot = 1, bool start = true, IReadOnlyList<BoardScreen>? screens = null)
     {
-        BoardClient b = new BoardClient(line, BoardSetup.Esp32(mac), new UdpWay(new IPEndPoint(IPAddress.Loopback, Port)), boot, seed: mac);
+        BoardClient b = new BoardClient(line, BoardSetup.Esp32(mac), new UdpWay(new IPEndPoint(IPAddress.Loopback, Port)), boot, seed: mac)
+        {
+            Screens = screens ?? Array.Empty<BoardScreen>(),
+        };
         Usual(b);
         if (start)
         {

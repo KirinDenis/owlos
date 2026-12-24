@@ -7,7 +7,8 @@ namespace Owlos.PanelDemo;
 /// <summary>
 /// The numbers of the demo house as smooth functions of the time: a room is
 /// warmest at three in the afternoon, the pressure drifts over two days, the
-/// soil dries from its watering at seven. The same function draws the made-up
+/// soil dries from its watering at seven, the bedroom's air grows stale in
+/// the night until its window opens at half past seven. The same function draws the made-up
 /// past (DemoHistory) and the live values, so the graphs meet the now without
 /// a step.
 /// </summary>
@@ -29,13 +30,25 @@ public static class DemoValues
             {
                 bool outside = c.Warmth < 8;
                 double swing = outside ? 4.2 : 1.1;
-                return Math.Round(c.Warmth + swing * day + 0.12 * wobble + 0.04 * noise, 2);
+                // An Air Quality board's own sensor sits in the warmth of its board.
+                double board = device == "board" ? 4.5 : 0;
+                return Math.Round(c.Warmth + board + swing * day + 0.12 * wobble + 0.04 * noise, 2);
             }
 
             case "humidity":
-                return Math.Round(52 - 7 * day - 0.4 * wobble + 0.3 * noise, 1);
+                return Math.Round(52 - (device == "board" ? 12 : 0) - 7 * day - 0.4 * wobble + 0.3 * noise, 1);
+            case "eco2":
+                return Math.Round(StaleAir(hour) + 9 * noise);
+            case "tvoc":
+                return Math.Round((StaleAir(hour) - 400) / 6 + 3 * noise);
             case "pressure":
                 return Math.Round(1013.2 + 3.1 * Math.Sin(2 * Math.PI * hours / 52) + 0.05 * noise, 1);
+            case "volts" when device == "gas":
+                return Math.Round(0.1 + 0.02 * (StaleAir(hour) - 400) / 1000 + 0.002 * noise, 3);
+            case "volts" when device == "co":
+                return Math.Round(0.15 + 0.003 * noise, 3);
+            case "volts" when device == "light":
+                return Math.Round(0.9 + 2.1 * Math.Max(0, Math.Sin(Math.PI * (hour - 6.5) / 13)) + 0.01 * noise, 3);
             case "volts":
             {
                 double sinceWatering = (hour + 24 - 7) % 24;
@@ -54,13 +67,35 @@ public static class DemoValues
             case "pressed":
                 return 0;
             case "presses":
-                // The garage door is opened about every three hours of the day.
-                return Math.Floor(Math.Max(0, hour - 7) / 3);
+                // The garage door is opened about every three hours of the day; a board's BOOT button, never.
+                return device == "door" ? Math.Floor(Math.Max(0, hour - 7) / 3) : 0;
             case "online":
                 return 1;
             default:
                 return null;
         }
+    }
+
+    /// <summary>
+    /// The bedroom's eCO2 (ppm) by the hour: it climbs from a little over 600 at
+    /// eleven at night to about 1,400 by half past seven, the window opens and
+    /// in a quarter of an hour the air is fresh, then the day adds a little.
+    /// </summary>
+    private static double StaleAir(double hour)
+    {
+        double night = (hour + 24 - 23) % 24;
+        if (night < 8.5)
+        {
+            return 605 + 95 * night;
+        }
+
+        double sinceOpen = hour - 7.5;
+        if (sinceOpen < 0.25)
+        {
+            return 1412 - (1412 - 450) * sinceOpen / 0.25;
+        }
+
+        return 450 + 10 * sinceOpen;
     }
 
     /// <summary>A switch's made-up past (DemoHistory only): the worktop light in the evening, the pump for ten minutes at seven.</summary>

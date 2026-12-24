@@ -1,6 +1,7 @@
 // What a board keeps across a restart, in NVS: the setup line (its key to the server), the WiFi it joins
 // and the wiring it runs. Each on a key of its own, so one that grows never takes the others with it.
 // Nothing here is ever printed: the secret and the WiFi's password stay in this file's keys.
+#include <stdio.h>
 #include <string.h>
 
 #include "board.h"
@@ -144,6 +145,42 @@ bool store_wiring_set(const uint8_t *bytes, size_t len)
     return ok;
 }
 
+/* a built screen's settings, by its place in the build: "screen0" ... */
+static void screen_key(int screen, char key[12])
+{
+    snprintf(key, 12, "screen%d", screen);
+}
+
+size_t store_screen_get(int screen, uint8_t *buf, size_t cap)
+{
+    char key[12];
+    screen_key(screen, key);
+    nvs_handle_t h;
+    size_t len = cap;
+    bool ok = false;
+    if (open(NVS_READONLY, &h)) {
+        ok = nvs_get_blob(h, key, buf, &len) == ESP_OK;
+        nvs_close(h);
+    }
+    return ok ? len : 0;
+}
+
+bool store_screen_set(int screen, const uint8_t *bytes, size_t len)
+{
+    char key[12];
+    screen_key(screen, key);
+    nvs_handle_t h;
+    bool ok = false;
+    if (open(NVS_READWRITE, &h)) {
+        ok = nvs_set_blob(h, key, bytes, len) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+    }
+    if (!ok) {
+        ESP_LOGE(TAG, "the settings of screen %d (%u bytes) could not be kept", screen, (unsigned)len);
+    }
+    return ok;
+}
+
 void store_forget(void)
 {
     nvs_handle_t h;
@@ -152,6 +189,11 @@ void store_forget(void)
         nvs_erase_key(h, "ssid");
         nvs_erase_key(h, "pass");
         nvs_erase_key(h, "wiring");
+        for (int i = 0; i < OWL_MAX_DISPLAYS; i++) {
+            char key[12];
+            screen_key(i, key);
+            nvs_erase_key(h, key);
+        }
         nvs_commit(h);
         nvs_close(h);
     }

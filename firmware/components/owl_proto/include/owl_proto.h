@@ -70,7 +70,15 @@ enum {
 enum {
     OWL_KIND_WIRING = 1,
     OWL_KIND_FRAME = 2,
+    OWL_KIND_SCREEN = 3,        // the settings of a screen the controller draws itself (docs/PROTOCOL.md 8.1)
+    OWL_KIND_VALUES = 4,        // such a screen's other controllers' values (8.2)
+    OWL_KIND_HISTORIES = 5,     // its histories (8.3)
 };
+
+/** The most bytes of a screen's settings, values and histories a controller takes (the server's BuiltScreens). */
+#define OWL_SCREEN_SETTINGS_MAX 4096
+#define OWL_SCREEN_VALUES_MAX 8192
+#define OWL_SCREEN_HISTORIES_MAX 16384
 
 /** START's answer, DONE's answer. */
 enum {

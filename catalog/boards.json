@@ -1,0 +1,20 @@
+{
+  "about": "Boards OWLOS knows: a board made with its devices on pins of its own. Picked in the panel, a controller's wiring is filled in as the board has it, and can be changed after like any wiring. The server checks every board here against chips.json and drivers.json at its start, as it checks a wiring.",
+  "boards": [
+    {
+      "id": "air_quality", "title": "OWLOS Air Quality", "chip": "esp32",
+      "about": "An ESP32 with a 3.5-inch display: eCO2 and TVOC, the temperature and humidity twice, two gas sensors and a light sensor on an analog converter, and its BOOT button. Its pressure sensor answered on none of the seven boards we tried, so it is left out: a BME280 or BMP280 can be added on SDA 21 and SCL 22. Its touch is not used yet.",
+      "devices": [
+        { "id": "air", "driver": "ccs811", "title": "Air quality", "pins": { "sda": 21, "scl": 22 }, "options": { "address": 90 } },
+        { "id": "climate", "driver": "dht", "title": "Climate", "pins": { "data": 32 }, "options": { "model": 22 } },
+        { "id": "board", "driver": "hdc1080", "title": "Board climate", "pins": { "sda": 21, "scl": 22 }, "options": { "address": 64 } },
+        { "id": "gas", "driver": "ads1x15", "title": "Gas (MQ135)", "pins": { "sda": 21, "scl": 22 }, "options": { "address": 72, "channel": 1, "range": 0 } },
+        { "id": "co", "driver": "ads1x15", "title": "CO (MQ7)", "pins": { "sda": 21, "scl": 22 }, "options": { "address": 72, "channel": 2, "range": 0 } },
+        { "id": "light", "driver": "ads1x15", "title": "Light", "pins": { "sda": 21, "scl": 22 }, "options": { "address": 72, "channel": 3, "range": 0 } },
+        { "id": "screen", "driver": "ili9486", "title": "Screen", "pins": { "sclk": 18, "mosi": 23, "cs": 15, "dc": 2, "rst": 4 },
+          "options": { "width": 480, "height": 320, "rotation": 1, "invert": 0, "bgr": 1, "mhz": 20 } },
+        { "id": "boot", "driver": "button", "title": "BOOT button", "pins": { "in": 0 }, "options": { "pull": 1, "invert": 1 } }
+      ]
+    }
+  ]
+}

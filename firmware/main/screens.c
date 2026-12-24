@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "gfx.h"
 #include "i2c_bus.h"
 
 static const char *TAG = "screens";
@@ -498,9 +499,7 @@ void screens_frame_pixels(uint8_t device, const uint16_t *px, size_t n)
     }
     if (s->panel == P_SSD1306) {
         for (size_t i = 0; i < n && s->at < (uint32_t)(s->w * s->h); i++, s->at++) {
-            uint16_t c = px[i];
-            int light = ((c >> 11) & 31) * 2 + ((c >> 5) & 63) + (c & 31) * 2;   // of 187
-            if (light >= 94) {
+            if (gfx_lit565(px[i])) {
                 int x = (int)(s->at % (uint32_t)s->w);
                 int y = (int)(s->at / (uint32_t)s->w);
                 s->pages[(y / 8) * s->w + x] |= (uint8_t)(1 << (y % 8));

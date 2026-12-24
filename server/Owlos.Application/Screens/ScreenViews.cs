@@ -21,13 +21,31 @@ public static class ScreenViews
     /// <summary>The controller reports over HTTPS only (made before the UDP protocol): no pictures reach it.</summary>
     public const string NoKey = "no_key";
 
-    public static ScreenView Of(Thing t, Display d, Screen? screen, DrawnScreen? drawn, ShownScreen? shown, bool online)
+    public const string ByController = "controller";
+    public const string ByServer = "server";
+
+    public static ScreenView Of(Thing t, Display d, Screen? screen, DrawnScreen? drawn, ShownScreen? shown, ScreenDrawing? drawing, bool online)
     {
         string zone = screen?.TimeZone ?? Screen.DefaultTimeZone;
+        bool itself = drawing?.Itself == true;
         return new ScreenView(t.Id, t.Name, online, d.Device.Id, d.Device.Title, d.Driver.Id, d.Driver.Title, d.Width, d.Height, d.Round, d.Mono,
                               screen?.DashboardId, zone, ScreenZones.Find(zone) is not null, State(t, drawn, shown, online),
                               drawn is null ? "" : drawn.Frame.Crc.ToString("x8", CultureInfo.InvariantCulture), drawn?.At, drawn?.Frame.Bytes.Length,
-                              shown is not null && shown.Crc != 0 ? shown.Since : null);
+                              shown is not null && shown.Crc != 0 ? shown.Since : null, itself ? ByController : ByServer,
+                              drawing is { Built: true, Itself: false }, itself ? TwinOf(t, drawn) : "");
+    }
+
+    /// <summary>The version of what a twin draws from: the wiring's CRC, the layout's key, the settings' and the news' CRCs.</summary>
+    private static string TwinOf(Thing t, DrawnScreen? drawn)
+    {
+        if (drawn?.Build is not ScreenBuild b)
+        {
+            return "";
+        }
+
+        return string.Join("-", ((uint)t.WiringCrc).ToString("x8", CultureInfo.InvariantCulture), b.Key.ToString("x8", CultureInfo.InvariantCulture),
+                           b.SettingsCrc.ToString("x8", CultureInfo.InvariantCulture), b.ValuesCrc.ToString("x8", CultureInfo.InvariantCulture),
+                           b.HistoriesCrc.ToString("x8", CultureInfo.InvariantCulture));
     }
 
     /// <summary>Shown, Sending, Offline, Wiring, NoKey, or the controller's refusal (ScreenFrames.TooBig, Unusable).</summary>
@@ -53,7 +71,7 @@ public static class ScreenViews
             return shown.Problem;
         }
 
-        if (drawn is not null && shown is not null && shown.Crc == drawn.Frame.Crc)
+        if (drawn is not null && shown is not null && (shown.Crc == drawn.Frame.Crc || (drawn.Build is { } b && shown.Crc == b.SettingsCrc)))
         {
             return Shown;
         }

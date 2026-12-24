@@ -61,6 +61,7 @@ public sealed partial class Harness
     public Totp Totp { get; } = new();
     public Accounts A { get; }
     public IOptions<ThingsOptions> ThingsOptions { get; }
+    public IOptions<ScreensOptions> ScreensOptions { get; } = Options.Create(new ScreensOptions());
     public IOptions<BoardsOptions> BoardsOptions { get; } = Options.Create(new BoardsOptions { PublicHost = "owl.test" });
     /// <summary>The catalog the server reads, from beside the tests (Infrastructure copies catalog/ there).</summary>
     public static Catalog Catalog { get; } = CatalogFiles.Beside();
@@ -169,15 +170,18 @@ public sealed partial class Harness
     public SetWiring SetWiring() => new(A, Catalog, Screens);
 
     /// <summary>The painter the server uses (Owlos.Render): it holds nothing, so one serves every test.</summary>
-    public static SkiaScreenPainter Painter { get; } = new();
+    public static NativeScreenPainter Painter { get; } = new();
 
-    public ScreenDrawer ScreenDrawer() => new(A, Catalog, Screens, Dashboards, Readings, Painter, Frames, ThingsOptions);
+    public ScreenDrawer ScreenDrawer() => new(A, Catalog, Screens, Dashboards, Readings, Painter, Frames, ThingsOptions, ScreensOptions);
 
     public SetScreen SetScreen() => new(A, Catalog, Screens, Dashboards, Frames, ThingsOptions);
 
     public ListScreens ListScreens() => new(A, Catalog, Screens, Frames, ThingsOptions);
 
     public GetScreenPicture GetScreenPicture() => new(A, Catalog, Screens, Frames, ScreenDrawer(), Painter);
+    public GetScreenBuild GetScreenBuild() => new(A, Catalog, Screens, Frames, ScreenDrawer());
+
+    public GetScreenTwin GetScreenTwin() => new(A, Catalog, Screens, Frames, ScreenDrawer(), ThingsOptions);
 
     public BoardHello BoardHello() => new(A, Links, BoardKeys, NullLogger<BoardHello>.Instance);
     /// <summary>A thing enrolled by this person: its view and its token.</summary>

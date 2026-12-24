@@ -2,7 +2,7 @@
 // devices made up, against a real server over UDP. For the server's rig and
 // for anyone who wants to watch a controller without one.
 //
-//   owlpc --line-file FILE [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32]
+//   owlpc --line-file FILE [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32] [--screen FILE]
 //
 // FILE holds the setup line (owl1 ...): the line is a key, so it is never an
 // argument a process list shows. "--line-file -" takes it from the input
@@ -10,8 +10,13 @@
 // started it closes it to stop it (the server's rig does). --out writes each
 // display's picture as a BMP when it comes, before the line that says so.
 // --loss drops that share of the packets both ways, to make the retries work.
+// --screen draws a display itself, as a firmware built with that screen does
+// (owl_built): FILE is the server's GET /api/things/{id}/screens/{device}/built.bin,
+// its HELLO names it, the server sends its settings, not frames, while its
+// layout is the one built - and the picture goes to --out as the frames do.
 // The last line it prints is "summary" and its counts.
 #define _CRT_SECURE_NO_WARNINGS
+#define NOGDI                               // no GDI here: its RGB is owl_gfx's (owl_built draws with it)
 #include <math.h>
 #include <time.h>
 #include <stdio.h>
@@ -21,6 +26,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include "owl_built.h"
 #include "owl_crc.h"
 #include "owl_link.h"
 #include "owl_node.h"
@@ -48,6 +54,14 @@ static uint16_t *canvas;
 static uint32_t canvas_at;
 static int canvas_w;
 static int canvas_h;
+
+/* the screen it draws itself (--screen), as a firmware built with it does */
+static bool own_on;
+static owl_built_run own;
+static owl_built_frame own_frame;
+static uint64_t own_next;
+static int own_draws;
+static bool simulated;
 
 static uint64_t now_ms(void)
 {
@@ -119,13 +133,70 @@ static uint8_t keep_wiring(void *ctx, const uint8_t *bytes, size_t len, uint32_t
     owl_node_build(&node);
     link_.wiring_crc = node.wiring.count == 0 ? 0 : crc;
     displays_to_link();
+    if (own_on && owl_built_wire(&own, 1, &node) > 0) {
+        owl_link_display_shows(&link_, (uint8_t)own.place, own.screen.settings_crc);   // what it draws: its settings
+    }
     printf("wiring kept: %d devices\n", node.wiring.count);
     return OWL_DONE_KEPT;
 }
 
-static bool frame_begin(void *ctx, uint8_t device, uint32_t *pixels)
+static uint8_t keep_screen(void *ctx, uint8_t device, const uint8_t *bytes, size_t len, uint32_t crc)
 {
     (void)ctx;
+    if (!own_on || own.place != device) {
+        return OWL_DONE_UNUSABLE;
+    }
+    uint8_t result = owl_built_settings(&own.screen, bytes, len);
+    if (result == OWL_DONE_KEPT) {
+        owl_built_forget(&own);             // what came for the settings before: the server sends it again
+        own.itself = true;
+        own.again = true;
+        own_next = 0;
+    }
+    printf("screen settings for %s %s: %08x\n", own.screen.device, result == OWL_DONE_KEPT ? "kept" : "refused", (unsigned)crc);
+    return result;
+}
+
+/* the server's time, as the link keeps it since it came: Unix ms; OWL_NO_TIME before */
+static int64_t utc_of(uint64_t now)
+{
+    return link_.server_ms != 0 ? (int64_t)(link_.server_ms + (now - link_.server_ms_at)) : OWL_NO_TIME;
+}
+
+/* what only the server knows for the screen it draws itself: its other controllers' values, its histories */
+static uint8_t keep_values(void *ctx, uint8_t device, const uint8_t *bytes, size_t len)
+{
+    (void)ctx;
+    if (!own_on || own.place != device || !own.itself) {
+        return OWL_DONE_UNUSABLE;
+    }
+    uint8_t result = owl_built_take_values(&own, bytes, len, utc_of(now_ms()));
+    own_next = result == OWL_DONE_KEPT ? 0 : own_next;
+    int count = 0;
+    for (int i = 0; result == OWL_DONE_KEPT && i < own.screen.tile_n; i++) {
+        count += own.news->others[i].known ? 1 : 0;
+    }
+    printf("screen values for %s %s: %d of other controllers, %u bytes\n", own.screen.device, result == OWL_DONE_KEPT ? "kept" : "refused",
+           count, (unsigned)len);
+    return result;
+}
+
+static uint8_t keep_histories(void *ctx, uint8_t device, const uint8_t *bytes, size_t len)
+{
+    (void)ctx;
+    if (!own_on || own.place != device || !own.itself) {
+        return OWL_DONE_UNUSABLE;
+    }
+    uint8_t result = owl_built_take_histories(&own, bytes, len);
+    own_next = result == OWL_DONE_KEPT ? 0 : own_next;
+    printf("screen histories for %s %s: %d steps, %u bytes\n", own.screen.device, result == OWL_DONE_KEPT ? "kept" : "refused",
+           result == OWL_DONE_KEPT ? own.news->point_n : 0, (unsigned)len);
+    return result;
+}
+
+/* a new picture for the display: the canvas at its size */
+static bool canvas_begin(uint8_t device, uint32_t *pixels)
+{
     int w;
     int h;
     if (!owl_node_display_size(&node, device, &w, &h)) {
@@ -141,6 +212,17 @@ static bool frame_begin(void *ctx, uint8_t device, uint32_t *pixels)
     canvas_at = 0;
     *pixels = (uint32_t)(w * h);
     return true;
+}
+
+static bool frame_begin(void *ctx, uint8_t device, uint32_t *pixels)
+{
+    (void)ctx;
+    if (own_on && own.place == device && own.itself) {
+        own.itself = false;
+        owl_built_forget(&own);
+        printf("the server draws %s now\n", own.screen.device);
+    }
+    return canvas_begin(device, pixels);
 }
 
 static void frame_pixels(void *ctx, uint8_t device, const uint16_t *px, size_t n)
@@ -199,19 +281,25 @@ static void write_bmp(const char *path)
     fclose(f);
 }
 
+/* the picture in the canvas, as a BMP in --out: written whole under another name, then put in place, so a
+   reader never sees half a picture */
+static void canvas_out(int device)
+{
+    if (out_dir != NULL) {
+        char path[MAX_PATH];
+        char part[MAX_PATH];
+        snprintf(path, sizeof path, "%s\\%s.bmp", out_dir, node.wiring.devices[device].id);
+        snprintf(part, sizeof part, "%s.part", path);
+        write_bmp(part);
+        MoveFileExA(part, path, MOVEFILE_REPLACE_EXISTING);
+    }
+}
+
 static void frame_end(void *ctx, uint8_t device, bool kept)
 {
     (void)ctx;
     if (kept) {
-        if (out_dir != NULL) {
-            /* written whole under another name, then put in place: a reader never sees half a picture */
-            char path[MAX_PATH];
-            char part[MAX_PATH];
-            snprintf(path, sizeof path, "%s\\%s.bmp", out_dir, node.wiring.devices[device].id);
-            snprintf(part, sizeof part, "%s.part", path);
-            write_bmp(part);
-            MoveFileExA(part, path, MOVEFILE_REPLACE_EXISTING);
-        }
+        canvas_out(device);
         uint32_t crc = owl_crc32(0, canvas, (size_t)canvas_w * canvas_h * 2);
         printf("frame for %s: %dx%d, frame %08x, pixels %08x\n", node.wiring.devices[device].id, canvas_w, canvas_h, (unsigned)link_.tr_crc, (unsigned)crc);
     } else {
@@ -227,6 +315,62 @@ static void restart(void *ctx)
     link_.boot = boot_count;
     link_.reset = 3;                        // ESP_RST_SW
     owl_link_start(&link_, now_ms());
+}
+
+static void own_put(void *ctx, const uint16_t *px, size_t n)
+{
+    (void)ctx;
+    frame_pixels(NULL, 0, px, n);
+}
+
+/* the screen it draws itself, drawn again when what it shows changed: its own values, the clock */
+static void draw_own(uint64_t now)
+{
+    int w;
+    int h;
+    if (!own_on || now < own_next || !own.itself || own.place < 0 || !owl_node_display_size(&node, own.place, &w, &h)) {
+        return;
+    }
+    own_next = now + 1000;
+    int32_t ages[OWL_MAX_DEVICES];
+    for (int d = 0; d < node.wiring.count; d++) {
+        ages[d] = simulated ? 0 : -1;        // made-up readings come every second
+    }
+    const int64_t utc = utc_of(now);
+    own_frame.picture.w = w;
+    own_frame.picture.h = h;
+    own_frame.picture.round = node.driver[own.place]->round != 0;
+    own_frame.picture.mono = node.driver[own.place]->mono != 0;
+    if (!owl_built_due(&own, &node, ages, utc, link_.stage == OWL_LINK_SESSION, &own_frame)) {
+        return;
+    }
+    uint32_t pixels;
+    static uint32_t work[3840];
+    static uint16_t out[3840];
+    if (!canvas_begin((uint8_t)own.place, &pixels)) {
+        return;
+    }
+    owl_built_draw(&own_frame.picture, work, out, 3840, own_put, NULL);
+    own.signature = own_frame.signature;
+    own.again = false;
+    own_draws++;
+    canvas_out(own.place);
+    uint32_t crc = owl_crc32(0, canvas, (size_t)canvas_w * canvas_h * 2);
+    printf("screen for %s: %dx%d, settings %08x, pixels %08x\n", own.screen.device, canvas_w, canvas_h, (unsigned)own.screen.settings_crc,
+           (unsigned)crc);
+}
+
+/* a screen as a build holds it, from a file: its layout, then its first settings */
+static bool read_screen(const char *path)
+{
+    static uint8_t blob[8192];
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return false;
+    }
+    size_t n = fread(blob, 1, sizeof blob, f);
+    fclose(f);
+    return n > 0 && n < sizeof blob && owl_built_from(&own.screen, blob, n);
 }
 
 /* made-up readings that move: what each sensor of the wiring would say */
@@ -263,6 +407,7 @@ static void simulate(uint64_t now)
             owl_values_set_text(&node.values, node.state[d], partner ? "no_answer" : "ok");
         }
     }
+    simulated = node.wiring.count > 0;
 }
 
 /* the setup line: the first line of the file, or of the input for "-" */
@@ -296,6 +441,7 @@ int main(int argc, char **argv)
     const char *line_file = NULL;
     int seconds = 0;
     const char *chip = "esp32";
+    const char *screen = NULL;
     setvbuf(stdout, NULL, _IONBF, 0);       // a program reading the pipe sees each line as it is said
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--line-file") == 0 && i + 1 < argc) {
@@ -308,11 +454,19 @@ int main(int argc, char **argv)
             loss = atof(argv[++i]);
         } else if (strcmp(argv[i], "--chip") == 0 && i + 1 < argc) {
             chip = argv[++i];
+        } else if (strcmp(argv[i], "--screen") == 0 && i + 1 < argc) {
+            screen = argv[++i];
         } else {
-            fprintf(stderr, "owlpc --line-file FILE|- [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32]\n");
+            fprintf(stderr, "owlpc --line-file FILE|- [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32] [--screen FILE]\n");
             return 2;
         }
     }
+    if (screen != NULL && !read_screen(screen)) {
+        fprintf(stderr, "the --screen file is not a screen a controller draws\n");
+        return 2;
+    }
+    own_on = screen != NULL;
+    own.place = -1;
 
     char text[512];
     owl_setup setup;
@@ -362,10 +516,22 @@ int main(int argc, char **argv)
     link_.hooks.frame_pixels = frame_pixels;
     link_.hooks.frame_end = frame_end;
     link_.hooks.restart = restart;
+    if (own_on) {
+        link_.built_count = 1;
+        link_.built_device[0] = own.screen.device;
+        link_.built_key[0] = own.screen.key;
+        link_.hooks.screen = keep_screen;
+        link_.hooks.screen_values = keep_values;
+        link_.hooks.screen_histories = keep_histories;
+    }
     owl_node_build(&node);
     char id[33];
     owl_id_text(link_.id, id);
     printf("owlpc %s: controller %s, chip %s\n", OWLOS_VERSION, id, chip);
+    if (own_on) {
+        printf("draws %s itself: %d tiles, key %08x, settings %08x\n", own.screen.device, own.screen.tile_n, (unsigned)own.screen.key,
+               (unsigned)own.screen.settings_crc);
+    }
     owl_link_start(&link_, now_ms());
 
     uint8_t datagram[2048];
@@ -390,14 +556,16 @@ int main(int argc, char **argv)
             simulate(now);
         }
         owl_link_tick(&link_, now);
+        draw_own(now);
     }
 
     const char *stage = owl_link_stage_word(&link_);
     owl_link_bye(&link_, now_ms());
-    printf("summary stage=%s welcomes=%u declares=%u reports=%u pings=%u wishes=%u wirings=%u frames=%u retries=%u restarts=%d values=%d\n",
+    printf("summary stage=%s welcomes=%u declares=%u reports=%u pings=%u wishes=%u wirings=%u frames=%u retries=%u restarts=%d values=%d"
+           " screens=%u drawn=%d\n",
            stage, (unsigned)link_.welcomes, (unsigned)link_.declares, (unsigned)link_.reports,
            (unsigned)link_.pings, (unsigned)link_.wishes, (unsigned)link_.wirings, (unsigned)link_.frames,
-           (unsigned)link_.retries, restarts, node.values.count);
+           (unsigned)link_.retries, restarts, node.values.count, (unsigned)link_.screens, own_draws);
     closesocket(sock);
     WSACleanup();
     return 0;

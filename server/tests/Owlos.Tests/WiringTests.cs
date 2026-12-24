@@ -43,6 +43,44 @@ public class CatalogTests
         string drivers = """{ "drivers": [] }""";
         Assert.ThrowsAny<System.Text.Json.JsonException>(() => Catalog.Parse(chips, drivers));    // a typo is not ignored
     }
+
+    [Fact]
+    public void The_air_quality_board_is_a_wiring_that_fits_its_chip()
+    {
+        CatalogBoard b = Harness.Catalog.Board("air_quality")!;
+        Assert.Equal("esp32", b.Chip);
+        WiringResult r = WiringCheck.Check(Harness.Catalog, b.Chip, b.Devices);
+        Assert.True(r.Ok);
+        Assert.Equal(new[] { "air", "climate", "board", "gas", "co", "light", "screen", "boot" }, r.Devices.Select(d => d.Id));
+        // three inputs of one converter, on the I2C bus the CCS811 and the HDC1080 share
+        Assert.Equal(new[] { 1, 2, 3 }, r.Devices.Where(d => d.Driver == "ads1x15").Select(d => d.Options.Single(o => o.Key == "channel").Value));
+        Assert.All(r.Devices.Where(d => d.Pins.Any(p => p.Role == "sda")), d => Assert.Contains(new WiringPin("sda", 21), d.Pins));
+        Assert.Contains(r.Notes, n => n.Device == "boot");                     // GPIO 0 is the BOOT button's strapping pin
+    }
+
+    [Fact]
+    public void A_controllers_values_come_in_its_wirings_order()
+    {
+        // the Air Quality's room thermometer is wired before the one its board warms: the list's card heads with the room's
+        Thing t = Thing.Enrol(Guid.NewGuid(), Guid.NewGuid(), "Bedroom", new byte[32], new byte[1], DateTimeOffset.UnixEpoch);
+        WiringResult r = WiringCheck.Check(Harness.Catalog, "esp32", Harness.Catalog.Board("air_quality")!.Devices);
+        t.Rewire(r.Devices, 1);
+        ThingProperty P(string device, string name) =>
+            new(t.Id, device, name, PropertyType.Float, PropertyAccess.Read, "C", "20", DateTimeOffset.UnixEpoch, null, null, null);
+        List<ThingProperty> ordered = ListCards.InWiringOrder(t, new[] { P("sys", "rssi"), P("board", "temperature"), P("climate", "temperature"), P("gone", "x") });
+        Assert.Equal(new[] { "climate", "board", "gone", "sys" }, ordered.Select(p => p.Driver));
+    }
+
+    [Fact]
+    public void A_board_that_does_not_fit_its_chip_stops_the_start()
+    {
+        string chips = """{ "chips": [ { "id": "esp32", "title": "ESP32", "gpio": "0-19, 21-23, 25-27, 32-39", "inputOnly": "34-39" } ] }""";
+        string drivers = """{ "drivers": [ { "id": "relay", "kind": "actuator", "title": "Relay", "pins": [ { "role": "out", "title": "Out", "can": ["out"] } ] } ] }""";
+        string boards = """{ "boards": [ { "id": "b", "title": "B", "chip": "esp32", "devices": [ { "id": "r", "driver": "relay", "pins": { "out": 34 } } ] } ] }""";
+        InvalidDataException e = Assert.Throws<InvalidDataException>(() => Catalog.Parse(chips, drivers, boards));
+        Assert.Contains("boards.json: b does not fit its chip - r:", e.Message);  // GPIO 34 is an input only
+        Assert.Empty(Catalog.Parse(chips, drivers).Boards);                     // the firmware's tools read no boards
+    }
 }
 
 public class WiringCheckTests

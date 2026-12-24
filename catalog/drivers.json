@@ -63,6 +63,50 @@
       "values": [ { "name": "light", "title": "Light", "type": "float", "unit": "lx" } ]
     },
     {
+      "id": "ccs811", "kind": "sensor", "title": "CCS811: eCO2 and TVOC, the air's quality (I2C)",
+      "pins": [
+        { "role": "sda", "title": "SDA", "can": ["in", "out"], "bus": "i2c" },
+        { "role": "scl", "title": "SCL", "can": ["in", "out"], "bus": "i2c" }
+      ],
+      "options": [
+        { "key": "address", "title": "I2C address", "default": 90, "values": [ { "value": 90, "title": "0x5A" }, { "value": 91, "title": "0x5B" } ] },
+        { "key": "every", "title": "Read every (s)", "default": 10, "min": 1, "max": 3600 }
+      ],
+      "values": [
+        { "name": "eco2", "title": "eCO2", "type": "int", "unit": "ppm" },
+        { "name": "tvoc", "title": "TVOC", "type": "int", "unit": "ppb" }
+      ]
+    },
+    {
+      "id": "hdc1080", "kind": "sensor", "title": "HDC1080: temperature and humidity (I2C)",
+      "pins": [
+        { "role": "sda", "title": "SDA", "can": ["in", "out"], "bus": "i2c" },
+        { "role": "scl", "title": "SCL", "can": ["in", "out"], "bus": "i2c" }
+      ],
+      "options": [
+        { "key": "address", "title": "I2C address", "default": 64, "values": [ { "value": 64, "title": "0x40" } ] },
+        { "key": "every", "title": "Read every (s)", "default": 10, "min": 1, "max": 3600 }
+      ],
+      "values": [
+        { "name": "temperature", "title": "Temperature", "type": "float", "unit": "C" },
+        { "name": "humidity", "title": "Humidity", "type": "float", "unit": "%" }
+      ]
+    },
+    {
+      "id": "ads1x15", "kind": "sensor", "title": "ADS1015 or ADS1115: one input of the analog converter (I2C)",
+      "pins": [
+        { "role": "sda", "title": "SDA", "can": ["in", "out"], "bus": "i2c" },
+        { "role": "scl", "title": "SCL", "can": ["in", "out"], "bus": "i2c" }
+      ],
+      "options": [
+        { "key": "address", "title": "I2C address", "default": 72, "values": [ { "value": 72, "title": "0x48" }, { "value": 73, "title": "0x49" }, { "value": 74, "title": "0x4A" }, { "value": 75, "title": "0x4B" } ] },
+        { "key": "channel", "title": "Input", "default": 0, "values": [ { "value": 0, "title": "A0" }, { "value": 1, "title": "A1" }, { "value": 2, "title": "A2" }, { "value": 3, "title": "A3" } ] },
+        { "key": "range", "title": "Range", "default": 0, "values": [ { "value": 0, "title": "6.144 V" }, { "value": 1, "title": "4.096 V" }, { "value": 2, "title": "2.048 V" }, { "value": 3, "title": "1.024 V" }, { "value": 4, "title": "0.512 V" }, { "value": 5, "title": "0.256 V" } ] },
+        { "key": "every", "title": "Read every (s)", "default": 5, "min": 1, "max": 3600 }
+      ],
+      "values": [ { "name": "volts", "title": "Voltage", "type": "float", "unit": "V" } ]
+    },
+    {
       "id": "analog", "kind": "sensor", "title": "Analog input: a voltage, a potentiometer, a soil probe",
       "pins": [ { "role": "in", "title": "Input", "can": ["analog"] } ],
       "options": [ { "key": "every", "title": "Read every (s)", "default": 5, "min": 1, "max": 3600 } ],

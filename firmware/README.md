@@ -32,6 +32,13 @@ BUILD.BAT esp32 COM5      build, write it to the board on COM5, then show its lo
   `server/web/firmware/<chip>/` with its `manifest.json`, by the server's
   `tools/FirmwarePack`; the panel writes it to a board from there. A build
   that fails leaves no `owlos.bin` behind, so nothing old is copied as new.
+- **With its screens**: `set OWL_BUILT=<folder>`, a folder holding a
+  `built_screens.h` that the server wrote for one controller
+  (`GET /api/things/{id}/screens/build.h`, ../server/README.md 6), builds a
+  firmware that draws those displays itself (../docs/PROTOCOL.md 8.1). It
+  builds in `build_<chip>_built` and is not copied for the panel: it belongs
+  to that controller alone. Without it, `main/built/built_screens.h` holds
+  no screens, and none of the drawing's code or fonts is linked.
 
 ## 2. Onto a board
 
@@ -59,19 +66,35 @@ main/
   console.c     the USB console (../docs/PROTOCOL.md 11)
   store.c       NVS: the WiFi, the setup line, the wiring
   devices.c     the drivers: sensors, buttons, relays, LEDs, a buzzer, a servo; PWM, RMT, ADC
-  sensors.c     DHT11/22, DS18B20, BME280/BMP280, SHT3x, BH1750
+  sensors.c     DHT11/22, DS18B20, BME280/BMP280, SHT3x, BH1750, CCS811, HDC1080, ADS1015/1115
   i2c_bus.c     I2C on any two pins, set at run time
   screens.c     the displays: ILI9341, ILI9486, ST7789, GC9A01 on SPI; SSD1306 on I2C
+  built.c       the screens built in: their settings in NVS, each display's picture in strips
 components/owl_proto/
                 the protocol: packets and their seals, the link, the wiring, the values,
                 frames and LZ4 - plain C with no ESP-IDF in it, the same on the PC
-pc/             owl_proto on Windows: owltest (its checks, no server needed) and owlpc
-                (a controller with made-up devices, against a real server)
+components/owl_gfx/, owl_screen/
+                the renderer and its fonts (Cascadia, as OWLOS Air Quality UI draws it);
+                the screens' tiles - the same C the server draws its pictures with
+components/owl_built/
+                a screen built in: its layout and settings read, each tile's value from the
+                controller's own devices - plain C, the same on the PC
+pc/             owl_proto on Windows: owltest (its checks, no server needed), owlpc
+                (a controller with made-up devices, against a real server; --screen FILE:
+                built with that screen) and owlpreview (the screens drawn into PNGs)
+twin/           the panel's twin of a screen a controller draws itself: owl_built, owl_screen,
+                owl_gfx and the node built to WebAssembly, into ../server/web/twin (twin/README.md)
 ```
 
 - A device that does not answer (three readings in a row) shows `no_answer`
   in its `state`, and is started over; pins its chip cannot give it show
   `bad_pins`. An analog input reads on ADC1 only (ADC2 is the WiFi's).
+- A CCS811 says `warming_up` for its first 20 minutes, and is told the
+  temperature and humidity of another sensor once a minute: one on its own I2C
+  bus if there is one (it sits by it), else any other of the wiring.
+- An ADS1015 or ADS1115 is a device per input (`channel`): the Air Quality
+  board's MQ135, MQ7 and photoresistor are three devices on one converter,
+  each asking for its own conversion in turn.
 - A relay starts in its `safe` state, and goes back to it when the server is
   gone; a display stays dark until its first picture.
 - A task that stops answering restarts the board (the task watchdog, 10 s).
@@ -83,6 +106,7 @@ The static memory as built, before the heap:
 | Chip | Static RAM in use | Note |
 |---|---|---|
 | ESP32 | DRAM 42 %, IRAM 83 % | |
+| ESP32, a screen built in | DRAM 49 %, IRAM 89 % | the fonts take 100 KB of flash: 48 % of its slot stays free |
 | ESP32-C3 | DRAM 53 % | |
 | ESP32-S2 | 90 % of the RAM it shares between code and data | the heap also gets the bootloader's RAM after start |
 
@@ -92,6 +116,9 @@ datagrams are small and the WiFi is fast enough without it. In these files
 the static part is the node (its wiring and values, 17.7 KB), the link
 (4.3 KB), one wiring being read (10 KB) and the devices' state (4.9 KB); the
 wiring kept in NVS is read at boot into the heap, and the room goes back.
+A screen built in (`OWL_BUILT`) keeps its picture's tiles and words in
+static RAM (9.9 KB), and takes 22.5 KB of heap for one strip while it draws
+(15 KB of work, 7.5 KB of pixels), given back after.
 
 ## 5. What is checked, and what is not
 
@@ -99,6 +126,9 @@ wiring kept in NVS is read at boot into the heap, and the room goes back.
 - `pc\BUILD.BAT` builds owl_proto on the PC and runs its checks; the server's
   rig (`server/tests/ServerRig`) runs owlpc against the whole server: HELLO
   to goodbye, values, wishes, a wiring, a display's frames.
+- owltest also builds the panel's twin of a screen (`twin/`) on the PC: its
+  picture is the controller's own, pixel for pixel, in colour and in one
+  colour.
 - The panel's USB setup was walked through in a browser against a made-up
   port: the board's answers, the WiFi, online, the errors.
 - **Not yet run on a board.** The drivers, the displays, the WiFi and the

@@ -35,11 +35,14 @@ public static class InfrastructureServices
         services.AddSingleton<ILinks, EfLinks>();
         services.AddSingleton<IDashboards, EfDashboards>();
         services.AddSingleton<IScreens, EfScreens>();
+        services.AddSingleton<IFirmwareBuilds, EfFirmwareBuilds>();
         // The controllers' secrets, sealed under a key from the pepper (SealedBoardKeys).
         services.AddSingleton<IBoardKeys, SealedBoardKeys>();
         // The drivers and the chips, beside the server (CatalogFiles): read once, at the first use - the start checks it.
         services.AddSingleton(_ => CatalogFiles.Beside());
         services.AddSingleton<IStoreHealth, EfStoreHealth>();
+        // The server's firmware builds (docs/ARCHITECTURE.md 11.4): ESP-IDF through the repository's own build script.
+        services.AddSingleton<IFirmwareBuilder, FirmwareBuilder>();
         // The admins' TOTP secrets: sealed around the table (SealedAdminSecrets decorates EfAdminSecrets).
         services.AddSingleton<EfAdminSecrets>();
         services.AddSingleton<IAdminSecrets>(sp => new SealedAdminSecrets(sp.GetRequiredService<EfAdminSecrets>(), sp.GetRequiredService<EmailKeys>()));

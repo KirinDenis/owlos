@@ -77,7 +77,15 @@ The server checks every wiring against the chip before it goes out:
 
 The drivers and the chips are described once, in [catalog/](../catalog): the
 server checks against it, the panel builds its forms and pin pickers from it,
-the firmware has the same driver names. A controller that cannot start a
+the firmware has the same driver names.
+
+A board made with its devices on pins of its own - the OWLOS Air Quality, an
+ESP32 with a display, eCO2 and TVOC, temperature and humidity, gas and light
+sensors - is a wiring written once in catalog/boards.json. Picked as the
+**Board** when a controller is added (or from an empty wiring), its devices
+fill the wiring in; after that it is a wiring like any other. The server
+checks each board at its start as it checks a wiring, so one that does not
+fit its chip stops the start. A controller that cannot start a
 device (the sensor does not answer, the pins are wrong for it) says so in that
 device's `state` value, and the panel shows it next to the device.
 
@@ -162,7 +170,7 @@ the Server - which puts them together - on all of them (server/README.md 1):
 | `Owlos.Protocol` | The board protocol: packets, sealing, messages, the wiring's bytes. No I/O, no other package - the fake board and the tests use it too. |
 | `Owlos.Application` | The use cases (a report, a wish, a device added) and the ports they need. |
 | `Owlos.Infrastructure` | PostgreSQL, the mail, the keys. |
-| `Owlos.Render` | Drawing a screen to pixels (SkiaSharp, the letters built in) and packing them as ViewOwl frames. |
+| `Owlos.Render` | Drawing a screen to pixels with the controllers' own C (`owlscreen`, from `server/native`) and packing them as ViewOwl frames. |
 | `Owlos.Server` | HTTP, the UDP gateway, the live events, the pages. |
 | `tests/FakeBoard` | A controller in C#: the board's side of the protocol over real UDP. The tests and the rig drive it; run alone it reports made-up values to a server. |
 | `tests/PanelDemo` | The panel with a made-up house: the whole server, fake boards, a past, displays (server/README.md 9). |
@@ -267,28 +275,27 @@ of the person's dashboards (section 7), drawn at the display's size: the same
 tiles as in the browser, any values of any of the person's controllers. A
 display with no dashboard chosen shows a clock.
 
-**How a picture is drawn** (`server/Owlos.Render`, SkiaSharp):
+**How a picture is drawn** (`server/Owlos.Render`): with the controllers'
+own C, `owl_gfx` and `owl_screen` (section 11.2), built into the server as
+the library `owlscreen` (`server/native`). The server makes the picture's
+words and hands it over; the C lays it out and draws it, as a controller
+built with the screen draws it, so the two pictures are one.
 
-- **The look** is the panel's dark one, its colours with one meaning each,
-  the dashboard's grid scaled to the display. The small words - a tile's
-  name, its day - are one size in every tile, from the size of one cell of
-  the grid; a tile's big number is as big as its tile allows.
+- **The look** is the one of OWLOS Air Quality UI and Flight Radar: dark
+  glass with a grid, chamfered plates with lit corners, the radar's HUD
+  gauge, smooth graphs, its colours with one meaning each, and a band at the
+  top with the dashboard's name and whether its controller is online.
+- **The letters** are the house's: Cascadia Mono (c) Microsoft, SIL Open Font
+  License 1.1, as the Air Quality UI baked it, for the figures and the words,
+  and the 3x5 pixel font of the OWL FLY games for the names and marks. Every
+  figure stands in a cell of one width, and a tile's number takes its size
+  from a reference, not from its own figures, so a value or the clock keeps
+  its size and its place while its figures change. A letter the faces lack
+  (Chinese, say) is drawn as `?`.
 - **A round display**: a dashboard of one tile stands centred in the circle;
   one of several tiles is laid out in the square inside it.
-- **A one-colour display**: no tile surfaces, the lines as they are, every
-  letter bold and drawn hard: fitted to whole pixels by the face's own hints
-  and set down on whole pixels, so a letter is the same wherever it stands.
-  (Drawn smooth and cut at half brightness, a letter changed with the
-  fraction of a pixel it fell on, and at 8 to 10 pixels an e filled in to an
-  o.)
-- **The letters** are DejaVu Sans Condensed (`server/fonts`), Book for the
-  words and Bold for what a tile is for - its value, the time - the faces
-  OWLOS Flight Radar draws its figures and its paper in. They are built into
-  Owlos.Render: every server draws the same whatever fonts its system has.
-  Every figure stands in a cell of one width, so a value or the clock keeps
-  its size and its place while its figures change. A letter DejaVu lacks
-  (Chinese, say) comes from a font of the server's own system, when it has
-  one.
+- **A one-colour display**: lit lines and letters on black, every pixel
+  lit or dark (lit from half of full brightness).
 - **The time zone** is each display's own, for its clock and its graphs'
   times: one of the zones the server's system knows - IANA names on Linux
   (from tzdata: a container needs the package), Windows' own names on
@@ -392,6 +399,19 @@ only the pictures the server sends. And a touch on its own screen sets a value
 there and then - a relay goes on with no server - and the controller reports
 the change as it reports any other.
 
+**Built so far.** The server draws its pictures with the controllers' own C
+(section 8), so a screen looks the same whoever draws it. A display's
+dashboard can be built into its controller's
+firmware (the component `owl_built`, docs/PROTOCOL.md 8.1): the server writes
+the header (`GET /api/things/{id}/screens/build.h`), `firmware/BUILD.BAT`
+builds with it (`OWL_BUILT`), and from then on the server sends that screen's
+settings, never its pictures. The controller draws its own values as they
+come, the clock and the texts. What only the server knows comes from it as
+values too (docs/PROTOCOL.md 8.2, 8.3): another controller's values as they
+change, at most every 10 seconds, and the histories in whole steps of the
+clock, recounted every 5 minutes, that the controller draws with its own
+value as it is now. A touch is not built yet.
+
 ### 11.3 One screen, two faces
 
 The C that draws on the controller is built to WebAssembly as well, and the
@@ -411,6 +431,19 @@ does this today over USB (its `web/`).
   browser opens on the controller too - for helping a person with their board)
   or looks at the same values its own way, as a dashboard does. Perhaps both,
   as two modes.
+
+**Built so far.** The panel's Displays page draws a screen that its
+controller draws itself with the controller's C, built to WebAssembly
+(`firmware/twin`). It draws from the bytes the controller has: its wiring, the
+screen as its firmware holds it, and what the server sends for it. The
+server gives them in one answer (`GET /api/things/{id}/screens/{device}/twin`),
+which the page reads again only when they change. The controller's own values
+come with the live events, and the clock turns in the page. The picture is
+the controller's pixel for pixel: a check on the PC draws a screen both ways.
+When the browser cannot run the module, the card shows the server's picture.
+The twin is only looked at for now: a tap waits for the controller's own
+touch (11.2). The question of following the glass waits too, since a built
+screen has one page.
 
 ### 11.4 The firmware, built by the server
 

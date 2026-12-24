@@ -65,6 +65,46 @@ static const owl_cat_value d_bh1750_values[] = {
     { "light", OWL_FLOAT, 0, "lx" },
 };
 
+static const owl_cat_pin d_ccs811_pins[] = {
+    { "sda", 0 },
+    { "scl", 0 },
+};
+static const owl_cat_option d_ccs811_options[] = {
+    { "address", 90 },
+    { "every", 10 },
+};
+static const owl_cat_value d_ccs811_values[] = {
+    { "eco2", OWL_INT, 0, "ppm" },
+    { "tvoc", OWL_INT, 0, "ppb" },
+};
+
+static const owl_cat_pin d_hdc1080_pins[] = {
+    { "sda", 0 },
+    { "scl", 0 },
+};
+static const owl_cat_option d_hdc1080_options[] = {
+    { "address", 64 },
+    { "every", 10 },
+};
+static const owl_cat_value d_hdc1080_values[] = {
+    { "temperature", OWL_FLOAT, 0, "C" },
+    { "humidity", OWL_FLOAT, 0, "%" },
+};
+
+static const owl_cat_pin d_ads1x15_pins[] = {
+    { "sda", 0 },
+    { "scl", 0 },
+};
+static const owl_cat_option d_ads1x15_options[] = {
+    { "address", 72 },
+    { "channel", 0 },
+    { "range", 0 },
+    { "every", 5 },
+};
+static const owl_cat_value d_ads1x15_values[] = {
+    { "volts", OWL_FLOAT, 0, "V" },
+};
+
 static const owl_cat_pin d_analog_pins[] = {
     { "in", 0 },
 };
@@ -261,6 +301,15 @@ const owl_cat_driver owl_catalog[] = {
     { "bh1750", OWL_CAT_SENSOR,
       d_bh1750_pins, 2, d_bh1750_options, 2, d_bh1750_values, 1,
       0, 0, 0, 0 },
+    { "ccs811", OWL_CAT_SENSOR,
+      d_ccs811_pins, 2, d_ccs811_options, 2, d_ccs811_values, 2,
+      0, 0, 0, 0 },
+    { "hdc1080", OWL_CAT_SENSOR,
+      d_hdc1080_pins, 2, d_hdc1080_options, 2, d_hdc1080_values, 2,
+      0, 0, 0, 0 },
+    { "ads1x15", OWL_CAT_SENSOR,
+      d_ads1x15_pins, 2, d_ads1x15_options, 4, d_ads1x15_values, 1,
+      0, 0, 0, 0 },
     { "analog", OWL_CAT_SENSOR,
       d_analog_pins, 1, d_analog_options, 1, d_analog_values, 2,
       0, 0, 0, 0 },
@@ -305,4 +354,4 @@ const owl_cat_driver owl_catalog[] = {
       0, 0, 0, 0 },
 };
 
-const int owl_catalog_count = 19;
+const int owl_catalog_count = 22;

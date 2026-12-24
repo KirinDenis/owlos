@@ -1,6 +1,5 @@
-using System.Text.Json;
 using Owlos.Application;
-using Owlos.FirmwarePack;
+using Owlos.Infrastructure;
 
 // dotnet run --project server/tools/FirmwarePack -- CHIP BUILD-FOLDER [WEB-FOLDER]
 // firmware/BUILD.BAT runs it after a build that came right. The web folder is server/web when not given;
@@ -31,62 +30,17 @@ if (known is null || known.Partner)
     return 1;
 }
 
-// The build must be of this chip: a folder of another one would be flashed to the wrong boards.
-string description = Path.Combine(build, "project_description.json");
-string flashArgsFile = Path.Combine(build, "flash_args");
-if (!File.Exists(description) || !File.Exists(flashArgsFile))
-{
-    Console.Error.WriteLine($"{build}: no finished build in it (project_description.json, flash_args)");
-    return 1;
-}
-
-string target;
-string version;
-using (JsonDocument d = JsonDocument.Parse(File.ReadAllText(description)))
-{
-    target = d.RootElement.TryGetProperty("target", out JsonElement t) ? t.GetString() ?? "" : "";
-    version = d.RootElement.TryGetProperty("project_version", out JsonElement v) ? v.GetString() ?? "" : "";
-}
-
-if (target != chip)
-{
-    Console.Error.WriteLine($"{build} is a build for {target}, not {chip}");
-    return 1;
-}
-
-FlashArgs? flash = FlashArgs.Parse(File.ReadAllText(flashArgsFile), out string? why);
-if (flash is null)
-{
-    Console.Error.WriteLine($"{flashArgsFile}: {why}");
-    return 1;
-}
-
+// The build must be of this chip, and the manifest goes last (FirmwarePacker): a folder of another chip
+// would be flashed to the wrong boards, and a folder half copied is never offered to the panel.
 string to = Path.Combine(web, "firmware", chip);
-Directory.CreateDirectory(to);
-string manifestFile = Path.Combine(to, "manifest.json");
-// The manifest goes first and comes back last: a folder half copied is never offered to the panel.
-File.Delete(manifestFile);
-foreach (string old in Directory.GetFiles(to, "*.bin"))
+FirmwarePacked? packed = FirmwarePacker.Pack(build, chip, known.Title, null, to, out string? why);
+if (packed is null)
 {
-    File.Delete(old);
+    Console.Error.WriteLine($"{build}: {why}");
+    return 1;
 }
 
-long bytes = 0;
-foreach (FlashPart p in flash.Parts)
-{
-    string from = Path.Combine(build, p.Path.Replace('/', Path.DirectorySeparatorChar));
-    if (!File.Exists(from))
-    {
-        Console.Error.WriteLine($"{from}: flash_args names it, but it is not there");
-        return 1;
-    }
-
-    File.Copy(from, Path.Combine(to, Path.GetFileName(p.Path)), overwrite: true);
-    bytes += new FileInfo(from).Length;
-}
-
-File.WriteAllText(manifestFile, Manifest.Write(chip, known.Title, version, flash));
-Console.WriteLine($"firmware/{chip}: {flash.Parts.Count} parts, {bytes / 1024} KB, version {version}, for the panel in {to}");
+Console.WriteLine($"firmware/{chip}: {packed.Parts} parts, {packed.Bytes / 1024} KB, version {packed.Version}, for the panel in {to}");
 return 0;
 
 static string? Root(string from)

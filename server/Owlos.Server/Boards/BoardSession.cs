@@ -9,7 +9,9 @@ namespace Owlos.Server.Boards;
 /// One controller's session (docs/PROTOCOL.md 7): its keys and its replay
 /// window, the server's one message in flight (SET, START, DONE...) and one
 /// transfer of chunks - its wiring, or a picture for one of its displays
-/// (docs/PROTOCOL.md 8), drawn by the ScreenWorker. A loop of its own
+/// (docs/PROTOCOL.md 8), drawn by the ScreenWorker; to a display the
+/// controller draws itself (its HELLO names it, with the key of the layout
+/// its firmware was built with), the picture's settings instead. A loop of its own
 /// handles its items one at a time - a packet, the clock's tick, the news -
 /// so its state is never touched by two threads, and a slow database holds
 /// up this controller only.
@@ -33,6 +35,8 @@ public sealed class BoardSession
     private readonly Outbox _outbox = new();
     private readonly DeclarationParts _declareParts = new();
     private readonly Dictionary<byte, WireValue> _wishes = new();
+    // The displays its firmware draws itself, by device id, and the key of each one's layout (its HELLO).
+    private readonly Dictionary<string, uint> _built = new();
     private uint _seq = 1;
     private IReadOnlyList<DeclaredValue> _declared;
     private bool _declaredKnown;
@@ -42,15 +46,29 @@ public sealed class BoardSession
     private long _wiringSent;
     private int _transferFailures;
     private DateTimeOffset _transferAfter;
-    // The frame going (its display device, its CRC), and the one that failed last and how often: tried TransferTries times, then not until another is drawn.
+    // The picture going - a frame, or a screen's settings - (its display device, its CRC), and the one that failed last and how often: tried
+    // TransferTries times, then not until another is drawn.
     private string _frameDevice = "";
     private uint _frameCrc;
     private uint _frameFailedCrc;
     private int _frameFailures;
+    // What each display that draws itself was sent of what only the server knows (docs/PROTOCOL.md 8.2, 8.3), by device id: the CRC of the
+    // values and of the histories it kept or refused - the same are not sent again. Forgotten once settings or a frame go to it.
+    private readonly Dictionary<string, uint> _valuesSent = new();
+    private readonly Dictionary<string, uint> _historiesSent = new();
     private bool _ended;
 
-    public BoardSession(UdpGateway gateway, BoardParts parts, ushort number, HelloTaken taken, LinkKeys keys, BoardPath path, int mtu, DateTimeOffset now)
+    public BoardSession(UdpGateway gateway, BoardParts parts, ushort number, HelloTaken taken, LinkKeys keys, BoardPath path, int mtu, DateTimeOffset now,
+                        IReadOnlyList<BuiltScreen> built)
     {
+        foreach (BuiltScreen b in built)
+        {
+            if (_built.Count < BuiltScreens.MaxScreens)
+            {
+                _built.TryAdd(b.Device, b.Key);
+            }
+        }
+
         _gateway = gateway;
         _parts = parts;
         _log = parts.Logs.CreateLogger<BoardSession>();
@@ -230,7 +248,7 @@ public sealed class BoardSession
 
         if (ping.Frames.Count > 0 && WiringInStep)
         {
-            // What each display shows: after a restart none (0), and the picture is sent again.
+            // What each display shows: after a restart none (0), and the picture is sent again - or the settings its own screen runs.
             IReadOnlyList<Display> displays = Display.Of(_parts.Catalog, Thing.Wiring);
             foreach (FrameShown f in ping.Frames)
             {
@@ -238,6 +256,7 @@ public sealed class BoardSession
                 if (d is not null)
                 {
                     _parts.Frames.Shows(ThingId, d.Device.Id, f.Crc, Now);
+                    _parts.Frames.Draws(ThingId, d.Device.Id, new ScreenDrawing(DrawsItself(d, _parts.Frames.Drawn(ThingId, d.Device.Id)), _built.ContainsKey(d.Device.Id)));
                 }
             }
         }
@@ -377,7 +396,14 @@ public sealed class BoardSession
                 break;
             default:
                 _log.LogWarning("controller {Thing}: a transfer of {Bytes} bytes is too big for it", ThingId, _transfer?.Bytes.Length);
-                if (_transfer?.Kind == TransferKind.Frame)
+                if (IsNews(_transfer?.Kind))
+                {
+                    NewsSent();
+                    TransferOver(now, failed: false);
+                    break;
+                }
+
+                if (IsPicture(_transfer?.Kind))
                 {
                     FrameRefused(ScreenFrames.TooBig, now);
                     TransferOver(now, failed: false);
@@ -400,7 +426,14 @@ public sealed class BoardSession
         }
 
         _log.LogWarning("controller {Thing}: it did not keep the transfer ({Result})", ThingId, result);
-        if (result == DoneResult.Unusable && _transfer?.Kind == TransferKind.Frame)
+        if (result == DoneResult.Unusable && IsNews(_transfer?.Kind))
+        {
+            NewsSent();
+            TransferOver(now, failed: false);
+            return;
+        }
+
+        if (result == DoneResult.Unusable && IsPicture(_transfer?.Kind))
         {
             FrameRefused(ScreenFrames.Unusable, now);
             TransferOver(now, failed: false);
@@ -415,7 +448,20 @@ public sealed class BoardSession
         TransferOver(now, failed: true);
     }
 
-    /// <summary>The controller keeps what the transfer carried: the wiring it runs now, or the picture its display shows.</summary>
+    /// <summary>A frame, or the settings of a screen the controller draws itself: what one display shows.</summary>
+    private static bool IsPicture(TransferKind? kind) => kind is TransferKind.Frame or TransferKind.Screen;
+
+    /// <summary>What only the server knows for a screen the controller draws itself: its other values, its histories.</summary>
+    private static bool IsNews(TransferKind? kind) => kind is TransferKind.Values or TransferKind.Histories;
+
+    /// <summary>The display has the values or the histories going now, or would not take them: they are not sent again.</summary>
+    private void NewsSent()
+    {
+        Dictionary<string, uint> sent = _transfer?.Kind == TransferKind.Values ? _valuesSent : _historiesSent;
+        sent[_frameDevice] = _frameCrc;
+    }
+
+    /// <summary>The controller keeps what the transfer carried: the wiring it runs now, or what its display shows.</summary>
     private async Task Kept()
     {
         if (_transfer?.Kind == TransferKind.Wiring)
@@ -423,11 +469,20 @@ public sealed class BoardSession
             await _parts.Wiring.Taken(Thing, _wiringSent);
             _transferFailures = 0;
         }
-        else if (_transfer?.Kind == TransferKind.Frame)
+        else if (IsPicture(_transfer?.Kind))
         {
             DateTimeOffset now = Now;
             _parts.Frames.Shows(ThingId, _frameDevice, _frameCrc, now);
+            _parts.Frames.Draws(ThingId, _frameDevice, new ScreenDrawing(_transfer?.Kind == TransferKind.Screen, _built.ContainsKey(_frameDevice)));
             _parts.Live.Publish(new LiveEvent(LiveKind.Screen, Thing.OwnerId, ThingId, _frameDevice, LiveScreen.Shown, _frameCrc.ToString("x8"), now));
+            _frameFailures = 0;
+            // new settings, or a frame: the controller has none of what it was sent for the screen before
+            _valuesSent.Remove(_frameDevice);
+            _historiesSent.Remove(_frameDevice);
+        }
+        else if (IsNews(_transfer?.Kind))
+        {
+            NewsSent();
             _frameFailures = 0;
         }
 
@@ -444,7 +499,7 @@ public sealed class BoardSession
 
     private void TransferOver(DateTimeOffset now, bool failed)
     {
-        if (failed && _transfer?.Kind == TransferKind.Frame)
+        if (failed && (IsPicture(_transfer?.Kind) || IsNews(_transfer?.Kind)))
         {
             _frameFailures = _frameFailedCrc == _frameCrc ? _frameFailures + 1 : 1;
             _frameFailedCrc = _frameCrc;
@@ -547,45 +602,93 @@ public sealed class BoardSession
             return;
         }
 
-        if (_stage == TransferStage.None && WiringInStep && now >= _transferAfter && NextFrame() is { } next)
+        if (_stage == TransferStage.None && WiringInStep && now >= _transferAfter && NextPicture() is { } next)
         {
             _frameDevice = next.Display.Device.Id;
-            _frameCrc = next.Drawn.Frame.Crc;
+            _frameCrc = next.Crc;
             _transferNumber = _transferNumber == byte.MaxValue ? (byte)1 : (byte)(_transferNumber + 1);
-            _transfer = new TransferSender(_transferNumber, TransferKind.Frame, next.Display.Number, next.Drawn.Frame.Bytes, Packets.ChunkFor(Mtu));
+            _transfer = new TransferSender(_transferNumber, next.Kind, next.Display.Number, next.Bytes, Packets.ChunkFor(Mtu));
             _stage = TransferStage.Starting;
             _outbox.Put(PacketType.Start, Body(_transfer.Start().Write), _transfer);
             SendMessage(now);
         }
     }
 
-    /// <summary>The first display whose picture drawn last it does not show yet - unless it refused that picture, or it failed too often.</summary>
-    private (Display Display, DrawnScreen Drawn)? NextFrame()
+    /// <summary>
+    /// The first display that does not show what was drawn for it last - unless it refused that, or it failed too often: the frame, or
+    /// for a display the controller draws itself, the settings of its screen; once it runs them, what only the server knows for it.
+    /// </summary>
+    private (Display Display, TransferKind Kind, byte[] Bytes, uint Crc)? NextPicture()
     {
         foreach (Display d in Display.Of(_parts.Catalog, Thing.Wiring))
         {
             DrawnScreen? drawn = _parts.Frames.Drawn(ThingId, d.Device.Id);
-            if (drawn is null || drawn.Frame.Width != d.Width || drawn.Frame.Height != d.Height)
+            if (drawn is null)
+            {
+                continue;
+            }
+
+            TransferKind kind = TransferKind.Frame;
+            byte[] bytes = drawn.Frame.Bytes;
+            uint crc = drawn.Frame.Crc;
+            ScreenBuild? itself = DrawsItself(d, drawn) ? drawn.Build : null;
+            if (itself is not null)
+            {
+                kind = TransferKind.Screen;
+                bytes = itself.Settings;
+                crc = itself.SettingsCrc;
+            }
+            else if (drawn.Frame.Width != d.Width || drawn.Frame.Height != d.Height)
             {
                 continue;
             }
 
             ShownScreen? shown = _parts.Frames.Shown(ThingId, d.Device.Id);
-            if (shown is not null && (shown.Crc == drawn.Frame.Crc || shown.Problem.Length > 0))
+            if (itself is not null && shown is not null && shown.Crc == crc && News(d, itself) is { } news)
+            {
+                return news;
+            }
+
+            if (shown is not null && (shown.Crc == crc || shown.Problem.Length > 0))
             {
                 continue;
             }
 
-            if (drawn.Frame.Crc == _frameFailedCrc && _frameFailures >= TransferTries)
+            if (Failed(crc))
             {
                 continue;
             }
 
-            return (d, drawn);
+            return (d, kind, bytes, crc);
         }
 
         return null;
     }
+
+    /// <summary>What only the server knows for a screen the controller runs the settings of, when it has not had it: its values, its histories.</summary>
+    private (Display Display, TransferKind Kind, byte[] Bytes, uint Crc)? News(Display d, ScreenBuild build)
+    {
+        if (build.Values is { Length: > 0 } values && Sent(_valuesSent, d.Device.Id) != build.ValuesCrc && !Failed(build.ValuesCrc))
+        {
+            return (d, TransferKind.Values, values, build.ValuesCrc);
+        }
+
+        if (build.Histories is { Length: > 0 } histories && Sent(_historiesSent, d.Device.Id) != build.HistoriesCrc && !Failed(build.HistoriesCrc))
+        {
+            return (d, TransferKind.Histories, histories, build.HistoriesCrc);
+        }
+
+        return null;
+    }
+
+    private static uint? Sent(Dictionary<string, uint> sent, string device) => sent.TryGetValue(device, out uint crc) ? crc : null;
+
+    /// <summary>These bytes for a display failed TransferTries times: not again until others are drawn.</summary>
+    private bool Failed(uint crc) => crc == _frameFailedCrc && _frameFailures >= TransferTries;
+
+    /// <summary>Its firmware was built with this display's screen as it is laid out now: the controller draws it itself, from its settings.</summary>
+    private bool DrawsItself(Display d, DrawnScreen? drawn) =>
+        drawn?.Build is { } b && _built.TryGetValue(d.Device.Id, out uint key) && key == b.Key;
 
     private async Task OnLive(LiveEvent e)
     {

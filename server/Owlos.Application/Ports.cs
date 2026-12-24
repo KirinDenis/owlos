@@ -276,3 +276,44 @@ public interface IScreenPainter
     ScreenFrame Paint(ScreenPicture picture);
     byte[] Png(ScreenFrame frame);
 }
+
+/// <summary>The firmware the server built (FirmwareBuild): a record of each build, kept while its account is.</summary>
+public interface IFirmwareBuilds
+{
+    Task Add(FirmwareBuild build);
+    /// <summary>Written over.</summary>
+    Task Save(FirmwareBuild build);
+    Task<FirmwareBuild?> ById(Guid id);
+    /// <summary>A controller's builds, newest first.</summary>
+    Task<IReadOnlyList<FirmwareBuild>> Of(Guid thingId, int limit);
+    /// <summary>The builds queued or running, everyone's, oldest first: the queue.</summary>
+    Task<IReadOnlyList<FirmwareBuild>> Unfinished();
+    /// <summary>The builds a person started since then that were compiled for them: one that took a firmware built before is free.</summary>
+    Task<int> CountSince(Guid ownerId, DateTimeOffset since);
+}
+
+/// <summary>
+/// Builds the OWLOS firmware with ESP-IDF (Infrastructure: firmware\BUILD.BAT, or build.sh, in a build
+/// folder of the server's own per chip), and keeps what it built, by key, and what each build said, by
+/// build. One build at a time: FirmwareQueue calls Build.
+/// </summary>
+public interface IFirmwareBuilder
+{
+    /// <summary>Null when the server can build; else why not, in words for the person.</summary>
+    string? Unable();
+    /// <summary>
+    /// The inputs of a build for this chip with these screens (their C header, BuiltScreens.Header) as the
+    /// sources stand now. The screens are kept under the key, for the build.
+    /// </summary>
+    FirmwareInputs Take(string chip, string screens);
+    /// <summary>The app's bytes of the firmware built with this key, or null when there is none.</summary>
+    long? Kept(string key);
+    /// <summary>Builds the build's key, saying every line in its log. Throws only when the server stops.</summary>
+    Task<BuildOutcome> Build(FirmwareBuild build, CancellationToken stop);
+    /// <summary>A line of the server's own in a build's log.</summary>
+    void Say(Guid buildId, string line);
+    /// <summary>A built firmware's file, manifest.json or one of its parts, as a path; null when it has no such file.</summary>
+    string? FileOf(string key, string name);
+    /// <summary>A build's log from that byte on: whole lines, at most max bytes of them.</summary>
+    BuildLogPart Log(Guid buildId, long from, int max);
+}

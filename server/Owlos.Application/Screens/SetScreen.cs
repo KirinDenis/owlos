@@ -79,6 +79,7 @@ public sealed class SetScreen
         await _screens.Save(screen);
         _accounts.Live.Publish(new LiveEvent(LiveKind.Screen, t.OwnerId, t.Id, d.Device.Id, LiveScreen.Set, r.DashboardId?.ToString() ?? "", now));
         bool online = t.IsOnline(now, _things.Online);
-        return Result<ScreenView>.Success(ScreenViews.Of(t, d, screen, _frames.Drawn(t.Id, d.Device.Id), _frames.Shown(t.Id, d.Device.Id), online));
+        return Result<ScreenView>.Success(ScreenViews.Of(t, d, screen, _frames.Drawn(t.Id, d.Device.Id), _frames.Shown(t.Id, d.Device.Id),
+                                                         _frames.Drawing(t.Id, d.Device.Id), online));
     }
 }

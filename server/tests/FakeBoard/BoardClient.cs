@@ -8,7 +8,9 @@ namespace Owlos.FakeBoard;
 /// <summary>
 /// A controller's side of docs/PROTOCOL.md: HELLO until a WELCOME, then the
 /// session - DECLARE when asked, REPORT and PING on their clocks, SET and
-/// CONFIG carried out, a wiring or a frame taken in by a transfer, and the
+/// CONFIG carried out, a wiring, a frame or a built screen's settings taken
+/// in by a transfer (a display it draws itself: Screens) - and for such a
+/// screen what only the server knows, its values and its histories - and the
 /// packets of its children carried in FORWARDs. One loop (Run) owns the
 /// state; the tests and the tool set values from outside (Set) and read what
 /// came (the properties). On ERROR 1, 2, 3 and 6 it stops, so a test sees it;
@@ -46,6 +48,15 @@ public sealed class BoardClient : IAsyncDisposable
     private readonly Queue<(PacketType Type, byte[] Body, object? Note)> _queue = new();
     private readonly Outbox _outbox = new();
     private readonly Dictionary<byte, (uint Crc, byte[] Bytes)> _frames = new();
+    // The settings each built screen runs, by its display's id (kept across a wiring, as a firmware keeps
+    // them), and which of its displays, by their numbers, draw themselves now.
+    private readonly Dictionary<string, (uint Crc, byte[] Bytes)> _settings = new();
+    private readonly HashSet<byte> _itself = new();
+    // What the server sent a display that draws itself of what only it knows (docs/PROTOCOL.md 8.2, 8.3), by the display's id, as its
+    // settings: a new wiring keeps them.
+    private readonly Dictionary<string, byte[]> _screenValues = new();
+    private readonly Dictionary<string, byte[]> _screenHistories = new();
+    private IReadOnlyList<BoardScreen> _screens = Array.Empty<BoardScreen>();
     private readonly DateTimeOffset _born = DateTimeOffset.UtcNow;
     private readonly Random _loseOut;
     private readonly Random _loseIn;
@@ -110,6 +121,12 @@ public sealed class BoardClient : IAsyncDisposable
     public IReadOnlyList<WiredDevice> Devices { get; private set; } = Array.Empty<WiredDevice>();
     public int WiringsTaken { get; private set; }
     public int FramesTaken { get; private set; }
+    public int ScreensTaken { get; private set; }
+    public int ValuesTaken { get; private set; }
+    public int HistoriesTaken { get; private set; }
+
+    /// <summary>The screens its firmware was built with: set before it starts, or by a new firmware (Flashed). Its HELLO names them.</summary>
+    public IReadOnlyList<BoardScreen> Screens { get => _screens; init => _screens = value; }
 
     /// <summary>The WiFi signal its PINGs say (dBm), and its address on the network.</summary>
     public sbyte Rssi { get; set; } = -61;
@@ -175,12 +192,39 @@ public sealed class BoardClient : IAsyncDisposable
         }
     }
 
-    /// <summary>The frame a display shows, by the display's number in the wiring; null: none yet.</summary>
+    /// <summary>The frame a display shows, by the display's number in the wiring; null: none yet, or it draws itself.</summary>
     public (uint Crc, byte[] Bytes)? FrameOf(byte device)
     {
         lock (_lock)
         {
-            return _frames.TryGetValue(device, out (uint Crc, byte[] Bytes) f) ? f : null;
+            return !_itself.Contains(device) && _frames.TryGetValue(device, out (uint Crc, byte[] Bytes) f) ? f : null;
+        }
+    }
+
+    /// <summary>The settings a display it draws itself runs, by the display's number; null: the server draws it.</summary>
+    public (uint Crc, byte[] Bytes)? SettingsOf(byte device)
+    {
+        lock (_lock)
+        {
+            return _itself.Contains(device) && device < Devices.Count && _settings.TryGetValue(Devices[device].Id, out (uint Crc, byte[] Bytes) s) ? s : null;
+        }
+    }
+
+    /// <summary>The other controllers' values the server sent a display it draws itself (docs/PROTOCOL.md 8.2); null: none.</summary>
+    public byte[]? ScreenValuesOf(byte device)
+    {
+        lock (_lock)
+        {
+            return device < Devices.Count && _screenValues.TryGetValue(Devices[device].Id, out byte[]? v) ? v : null;
+        }
+    }
+
+    /// <summary>The histories the server sent a display it draws itself (docs/PROTOCOL.md 8.3); null: none.</summary>
+    public byte[]? ScreenHistoriesOf(byte device)
+    {
+        lock (_lock)
+        {
+            return device < Devices.Count && _screenHistories.TryGetValue(Devices[device].Id, out byte[]? h) ? h : null;
         }
     }
 
@@ -190,6 +234,9 @@ public sealed class BoardClient : IAsyncDisposable
     public void Leave() => _inbox.Writer.TryWrite(new LeaveItem());
 
     public void Restart() => _inbox.Writer.TryWrite(new RestartItem());
+
+    /// <summary>A new firmware written to it, built with these screens: it starts again, its wiring kept, and draws them itself.</summary>
+    public void Flashed(IReadOnlyList<BoardScreen> screens) => _inbox.Writer.TryWrite(new FlashedItem(screens));
 
     /// <summary>Until done says yes, or the time is up (false).</summary>
     public async Task<bool> Until(Func<BoardClient, bool> done, TimeSpan timeout)
@@ -237,6 +284,10 @@ public sealed class BoardClient : IAsyncDisposable
                     Stage = BoardStage.Stopped;
                     Said?.Invoke("bye");
                     return;
+                case FlashedItem f:
+                    _screens = f.Screens;
+                    Restarted(now);
+                    break;
                 case RestartItem:
                     Restarted(now);
                     break;
@@ -309,6 +360,7 @@ public sealed class BoardClient : IAsyncDisposable
 
     private void Restarted(DateTimeOffset now)
     {
+        DrawItself(Devices);                     // it runs the wiring it kept, its built screens' displays drawing themselves
         Boot++;
         _hello = 0;
         Reset = 3;
@@ -403,7 +455,8 @@ public sealed class BoardClient : IAsyncDisposable
         _boardNonce = RandomNumberGenerator.GetBytes(Packets.NonceSize);
         _hello++;
         _helloDeclaration = DeclarationCrc();
-        Hello h = new Hello(Boot, _hello, _setup.Chip, _setup.Firmware, _setup.Board, _setup.Mac, Reset, WiringCrc, _helloDeclaration, (ushort)Mtu);
+        Hello h = new Hello(Boot, _hello, _setup.Chip, _setup.Firmware, _setup.Board, _setup.Mac, Reset, WiringCrc, _helloDeclaration, (ushort)Mtu,
+                            Screens.Select(s => new BuiltScreen(s.Device, s.Key)).ToList());
         byte[] prefix = new HelloPrefix(Packets.Version, _id, _boardNonce).ToBytes();
         using (Sealer s = new Sealer(KeyDerivation.Hello(_secret, _boardNonce)))
         {
@@ -682,6 +735,18 @@ public sealed class BoardClient : IAsyncDisposable
         {
             status = StartStatus.Have;
         }
+        else if (s.Kind == TransferKind.Screen && SettingsOf(s.Device) is { } runs && runs.Crc == s.Crc)
+        {
+            status = StartStatus.Have;
+        }
+        else if (s.Kind == TransferKind.Screen && ScreenFor(s.Device) is null)
+        {
+            status = StartStatus.TooBig;           // a display its firmware has no screen for
+        }
+        else if (s.Kind is TransferKind.Values or TransferKind.Histories && SettingsOf(s.Device) is null)
+        {
+            status = StartStatus.TooBig;           // a display it does not draw itself
+        }
         else if (s.Size > MaxTransfer)
         {
             status = StartStatus.TooBig;
@@ -742,10 +807,65 @@ public sealed class BoardClient : IAsyncDisposable
             lock (_lock)
             {
                 _frames[start.Device] = (start.Crc, bytes);
+                _itself.Remove(start.Device);      // the server draws it from now on
+                if (start.Device < Devices.Count)
+                {
+                    _screenValues.Remove(Devices[start.Device].Id);
+                    _screenHistories.Remove(Devices[start.Device].Id);
+                }
             }
 
             FramesTaken++;
             Said?.Invoke($"frame for display {start.Device}: {bytes.Length} bytes");
+            return DoneResult.Kept;
+        }
+
+        if (start.Kind == TransferKind.Screen)
+        {
+            // Its settings are its layout's: the key they name is the one built in, the count of tiles its.
+            BoardScreen? screen = ScreenFor(start.Device);
+            if (screen is null || bytes.Length < 5 || BitConverter.ToUInt32(bytes, 1) != screen.Key)
+            {
+                return DoneResult.Unusable;
+            }
+
+            lock (_lock)
+            {
+                _settings[screen.Device] = (start.Crc, bytes);
+                _itself.Add(start.Device);
+                _screenValues.Remove(screen.Device);   // new settings: what came for the old ones is gone
+                _screenHistories.Remove(screen.Device);
+            }
+
+            ScreensTaken++;
+            Said?.Invoke($"screen settings for display {start.Device}: {bytes.Length} bytes");
+            return DoneResult.Kept;
+        }
+
+        if (start.Kind is TransferKind.Values or TransferKind.Histories)
+        {
+            // They go with the settings it runs: the CRC they name is theirs.
+            if (SettingsOf(start.Device) is not { } runs || bytes.Length < 5 || BitConverter.ToUInt32(bytes, 1) != runs.Crc)
+            {
+                return DoneResult.Unusable;
+            }
+
+            bool values = start.Kind == TransferKind.Values;
+            lock (_lock)
+            {
+                (values ? _screenValues : _screenHistories)[Devices[start.Device].Id] = bytes;
+            }
+
+            if (values)
+            {
+                ValuesTaken++;
+            }
+            else
+            {
+                HistoriesTaken++;
+            }
+
+            Said?.Invoke($"screen {(values ? "values" : "histories")} for display {start.Device}: {bytes.Length} bytes");
             return DoneResult.Kept;
         }
 
@@ -768,6 +888,8 @@ public sealed class BoardClient : IAsyncDisposable
         WiringCrc = devices.Count == 0 ? 0 : start.Crc;
         Devices = devices;
         WiringsTaken++;
+        DrawItself(devices);
+
         Said?.Invoke($"wiring kept: {devices.Count} devices ({string.Join(", ", devices.Select(d => d.Id + " " + d.Driver))})");
         if (ValuesOf is not null)
         {
@@ -783,6 +905,38 @@ public sealed class BoardClient : IAsyncDisposable
         }
 
         return DoneResult.Kept;
+    }
+
+    /// <summary>The displays of the wiring it runs that its built screens are: each draws itself again, from the settings it holds.</summary>
+    private void DrawItself(IReadOnlyList<WiredDevice> devices)
+    {
+        lock (_lock)
+        {
+            _itself.Clear();
+            foreach (BoardScreen s in Screens)
+            {
+                int place = devices.ToList().FindIndex(d => d.Id == s.Device);
+                if (place >= 0)
+                {
+                    // the settings it holds, when they are this layout's (a new firmware may hold another's): else the build's own
+                    bool held = _settings.TryGetValue(s.Device, out (uint Crc, byte[] Bytes) kept)
+                        && kept.Bytes.Length >= 5 && BitConverter.ToUInt32(kept.Bytes, 1) == s.Key;
+                    if (!held)
+                    {
+                        _settings[s.Device] = (Crc32.Of(s.Settings), s.Settings);
+                    }
+
+                    _itself.Add((byte)place);
+                }
+            }
+        }
+    }
+
+    /// <summary>The built screen of a display, by its number in the wiring it runs; null: none.</summary>
+    private BoardScreen? ScreenFor(byte device)
+    {
+        IReadOnlyList<WiredDevice> devices = Devices;
+        return device < devices.Count ? Screens.FirstOrDefault(s => s.Device == devices[device].Id) : null;
     }
 
     private void OnError(ErrorMessage e, DateTimeOffset now)
@@ -847,7 +1001,15 @@ public sealed class BoardClient : IAsyncDisposable
         {
             foreach (KeyValuePair<byte, (uint Crc, byte[] Bytes)> f in _frames)
             {
-                frames.Add(new FrameShown(f.Key, f.Value.Crc));
+                if (!_itself.Contains(f.Key))
+                {
+                    frames.Add(new FrameShown(f.Key, f.Value.Crc));
+                }
+            }
+
+            foreach (byte d in _itself)
+            {
+                frames.Add(new FrameShown(d, _settings[Devices[d].Id].Crc));
             }
         }
 

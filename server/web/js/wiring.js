@@ -11,6 +11,8 @@ import { say } from "./shell.js";
 
 const KINDS = [["sensor", "Sensors"], ["actuator", "Actuators"], ["display", "Displays"], ["link", "Links"]];
 const ID_SHAPE = /^[a-z][a-z0-9_]{0,31}$/;
+// The options that say where a device is on its pins, shown with them: an I2C address, an input of a converter.
+const WHERE = ["address", "channel"];
 
 /** Can this pin do what the role needs? The browser's half of the server's check (WiringCheck). */
 function fits(chip, pin, can) {
@@ -108,9 +110,20 @@ export function mountWiring(section, { thingId, cat, onSaved }) {
     }
 
     if (wiring.devices.length === 0) {
+      // a board OWLOS knows wires it at once; one of another chip only while the controller has not said its own
+      const boards = cat.boards.filter((b) => !wiring.chipSaid || b.chip === wiring.chip);
       fill(body,
         h("p", { class: "owl-muted" },
           "Nothing is wired yet. Add the devices on its pins - a sensor, a relay, a display - and the controller runs them: one firmware for all of them."),
+        boards.length > 0
+          ? h("div", { class: "d-flex flex-wrap align-items-center gap-2 mb-3" },
+            h("span", null, "Or wire it as a board OWLOS knows:"),
+            boards.map((b) => {
+              const go = h("button", { type: "button", class: "btn btn-sm btn-outline-primary" }, b.title);
+              go.addEventListener("click", () => wireAs(b));
+              return go;
+            }))
+          : null,
         chip ? pinMap(chip, "own") : null);
       return;
     }
@@ -125,6 +138,14 @@ export function mountWiring(section, { thingId, cat, onSaved }) {
           placeChip ? (placeChip.pins.find((p) => p.gpio === gpio) || { name: `GPIO ${gpio}` }).name : `GPIO ${gpio}`,
           note ? h("div", { class: "text-warning-emphasis" }, note.note) : null);
       });
+      // where on its pins it is: which chip on a bus, which input of a converter (three devices on one ADS1115)
+      for (const key of WHERE) {
+        const o = drv && drv.options.find((x) => x.key === key);
+        const choice = o && o.values ? o.values.find((v) => v.value === d.options[key]) : null;
+        if (choice) {
+          pins.push(h("li", null, h("span", { class: "owl-muted" }, `${o.title}: `), choice.title));
+        }
+      }
       const change = h("button", { type: "button", class: "btn btn-sm btn-outline-secondary", "aria-label": `Change ${devName(d)}` }, "Change");
       const remove = h("button", { type: "button", class: "btn btn-sm btn-outline-secondary", "aria-label": `Remove ${devName(d)}` }, "Remove");
       change.addEventListener("click", () => openDevice(i));
@@ -237,6 +258,17 @@ export function mountWiring(section, { thingId, cat, onSaved }) {
       }
 
       return false;
+    }
+  }
+
+  /** The wiring of a board OWLOS knows, after a yes: its devices on its pins, and its chip. */
+  async function wireAs(b) {
+    const chipWords = b.chip === wiring.chip ? "" : ` The chip becomes ${cat.chip(b.chip).title}.`;
+    const sure = await ask(`Wire it as ${b.title}?`,
+      `Its ${b.devices.length} devices go on the pins the board has them on: ${b.devices.map(devName).join(", ")}.${chipWords} ` +
+      "Each can be changed or removed after, like any device.", "Wire it");
+    if (sure) {
+      await saveAll(b.devices.map(toRequest), b.chip, `Wired as ${b.title}.`, null);
     }
   }
 

@@ -8,7 +8,7 @@ public static class RenderServices
 {
     public static IServiceCollection AddOwlosRender(this IServiceCollection services)
     {
-        services.AddSingleton<IScreenPainter, SkiaScreenPainter>();
+        services.AddSingleton<IScreenPainter, NativeScreenPainter>();
         return services;
     }
 }

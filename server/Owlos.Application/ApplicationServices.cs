@@ -24,6 +24,8 @@ public static class ApplicationServices
         services.AddSection<BoardsOptions>(config, "Boards");
         services.AddSingleton<IValidateOptions<BoardsOptions>, BoardsOptionsCheck>();
         services.AddSection<ScreensOptions>(config, "Screens");
+        services.AddSection<FirmwareOptions>(config, "Firmware");
+        services.AddSingleton<IValidateOptions<FirmwareOptions>, FirmwareOptionsCheck>();
 
         services.AddSingleton<EmailKeys>();
         services.AddSingleton<LoginThrottle>();
@@ -94,6 +96,14 @@ public static class ApplicationServices
         services.AddSingleton<ListScreens>();
         services.AddSingleton<SetScreen>();
         services.AddSingleton<GetScreenPicture>();
+        services.AddSingleton<GetScreenBuild>();
+        services.AddSingleton<GetScreenTwin>();
+        services.AddSingleton<StartBuild>();
+        services.AddSingleton<ListBuilds>();
+        services.AddSingleton<GetBuild>();
+
+        // The firmware the server builds (docs/ARCHITECTURE.md 11.4), one at a time; IFirmwareBuilder is Infrastructure's.
+        services.AddSingleton<FirmwareQueue>();
 
         // The displays' pictures (docs/ARCHITECTURE.md 8): drawn here, kept in memory; IScreenPainter is Owlos.Render's.
         services.AddSingleton<ScreenFrames>();

@@ -44,6 +44,8 @@ public static class ServerServices
         // The displays' pictures (docs/ARCHITECTURE.md 8), for the gateway's sessions to send.
         services.AddSingleton<Boards.ScreenWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<Boards.ScreenWorker>());
+        // The firmware the server builds (docs/ARCHITECTURE.md 11.4), one at a time.
+        services.AddHostedService<FirmwareWorker>();
         return services;
     }
 

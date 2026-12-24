@@ -31,13 +31,14 @@ server/
   Owlos.Protocol/        the controllers' protocol (../docs/PROTOCOL.md): packets,
                          sealing, messages - the server's and the fake board's
   Owlos.Application/     use cases + ports (interfaces); no ASP.NET, no SQL
-  Owlos.Render/          the displays' pictures, drawn with SkiaSharp and packed
-                         as frames (../docs/ARCHITECTURE.md 8)
+  Owlos.Render/          the displays' pictures, drawn by native/'s owlscreen and
+                         packed as frames (../docs/ARCHITECTURE.md 8)
   Owlos.Infrastructure/  PostgreSQL (EF Core + Npgsql), migrations, SMTP / log
                          mailer, password hashing, TOTP, clock
   Owlos.Server/          HTTP: endpoints, middleware, authentication; the
                          controllers' UDP gateway; the composition root
-  fonts/                 the displays' letters (DejaVu Sans Condensed, free)
+  native/                owlscreen: the firmware's own screen drawing (owl_gfx,
+                         owl_screen) as a library for Owlos.Render, which builds it
   web/                   the panel's pages (development: Site:Web)
   web/lib/esptool/       esptool-js (Espressif, Apache 2.0): the panel writes firmware with it
   web/firmware/          each chip's firmware for the panel, from ../firmware/BUILD.BAT (not in git)
@@ -159,7 +160,8 @@ network's job (a proxy in front, the provider's filters).
 - **Bodies**: Kestrel's limit is 64 KB. A body announced over it is refused
   with 413 `too_big` before anything reads it.
 - **Headers**: a Content-Security-Policy of this site only (`default-src
-  'self'`, no eval, `frame-ancestors 'none'`), nosniff, Referrer-Policy,
+  'self'`, no eval - only this site's WebAssembly may be compiled, the
+  screens' twin - and `frame-ancestors 'none'`), nosniff, Referrer-Policy,
   Permissions-Policy (the serial port for the site's own pages - the panel
   sets a board up over USB - and no camera, USB, HID, Bluetooth, place or
   payment), no-store, HSTS behind https.
@@ -240,7 +242,7 @@ numbers, and the person's wishes.
 ```
 GET    /api/things                                        -> [thing]
 POST   /api/things             {name, chip}               -> 201 {thing, token, setupLine}  (the token and the line: this once)
-GET    /api/things/cards                                  -> [{thing, properties}]         (the list's cards)
+GET    /api/things/cards                                  -> [{thing, properties}]         (the list's cards; properties in the wiring's order)
 GET    /api/things/strips?hours=24                        -> [{thing, online, spans}]      (when each was online)
 GET    /api/things/{id}                                   -> {thing, properties}
 PATCH  /api/things/{id}        {name}                     -> 200
@@ -252,7 +254,7 @@ GET    /api/things/{id}/series?hours=24&points=48[&driver=&name=] -> [{driver, n
 GET    /api/things/{id}/wiring                            -> what is wired to it, what the board runs, its pins' notes
 PUT    /api/things/{id}/wiring {chip, devices}            -> the wiring; 400 bad_wiring with each problem
 GET    /api/things/{id}/links?days=7                      -> when it was online, how it dropped, restarts, where it was
-GET    /api/catalog                                       -> the chips (every pin) and the drivers, for the wiring
+GET    /api/catalog                                       -> the chips (every pin), the drivers and the boards, for the wiring
 GET    /api/live                                          -> server-sent events: values, online, offline, wishes, wirings, displays
 ```
 
@@ -270,7 +272,10 @@ options, chosen in the panel from the catalog (`../catalog`: the chips with
 every pin, the drivers with their pins, options and values). It is kept only
 when every device fits the chip - each problem is named at its device - and
 the controller takes it by a transfer (../docs/PROTOCOL.md 6): one firmware,
-whatever is wired.
+whatever is wired. A board OWLOS knows (`catalog/boards.json`, the OWLOS Air
+Quality) is a wiring written once: the panel sends its devices as the wiring
+of a new controller, and the server checks every board at its start, so a
+board that does not fit its chip stops the start as a broken catalog does.
 
 **A controller over UDP**, the firmware's way (`Boards:*`): the setup line,
 `owl1 <host> <port> <id> <secret>`, tells it where the server is and opens
@@ -355,16 +360,42 @@ GET    /api/screens                                       -> [display]: what it 
 GET    /api/screens/zones                                 -> [{id, offset, january, july}]: the time zones this server knows
 PUT    /api/things/{id}/screens/{device} {dashboardId, timeZone} -> the display (dashboardId null: the clock)
 GET    /api/things/{id}/screens/{device}/picture.png      -> the picture it is sent, as a PNG
+GET    /api/things/{id}/screens/{device}/built.bin        -> the screen as a firmware holds it: its layout, then its settings
+GET    /api/things/{id}/screens/{device}/twin             -> what the panel's twin draws it from: {wiring, screen, values, histories, properties, online, now}
+GET    /api/things/{id}/screens/build.h                   -> the C header of its displays' screens, for firmware/BUILD.BAT (OWL_BUILT)
 ```
 
 A display: `{thingId, thingName, online, device, title, driver, driverTitle,
 width, height, round, mono, dashboardId, timeZone, timeZoneKnown, state,
-picture, drawnAt, bytes, shownSince}` - `state` one of `shown`, `sending`,
+picture, drawnAt, bytes, shownSince, drawnBy, rebuild, twin}` - `state` one of `shown`, `sending`,
 `offline`, `wiring` (its controller does not run its wiring yet), `no_key`
 (never set up), `too_big` and `unusable` (its controller refused the
 picture); `picture` the CRC32 of the frame, in hex. A time zone is one this
 server knows (400 `bad_request` else; `offset`, `january`, `july` in
 minutes); one it no longer knows is drawn in UTC, and the panel says so.
+
+A controller whose firmware was built with a display's screen draws it itself
+(../docs/PROTOCOL.md 8.1): `drawnBy` is `controller`, the server sends it the
+screen's settings instead of pictures, and `shown` means it runs the newest of
+them. Once it runs them, the server sends it what only the server knows for
+that screen, as values: the other controllers' values on it when they change
+(8.2), and its histories in whole steps of the clock, recounted at most every
+`Screens:GraphEveryMinutes` (8.3). When the display's dashboard is laid out again, the firmware's layout is
+an older one: `rebuild` is true and the server draws it (`drawnBy` `server`)
+until the controller is built again. A screen of more than 24 tiles cannot be
+built (413 `too_big`); `build.h` of a controller with no display is 404.
+
+The panel draws a screen that its controller draws itself with the same C,
+built to WebAssembly: the screen's twin (../docs/ARCHITECTURE.md 11.3,
+../firmware/twin). `twin` gives the bytes the controller has, in base64: the
+wiring as it is sent (../docs/PROTOCOL.md 6), the screen as `built.bin`
+gives it, and the other controllers' values and the histories as they are
+sent (8.2, 8.3; empty before the first). With them come the controller's own
+values as the server last heard them, whether it is online, and the server's
+time. A display's `twin` is the version of these bytes - the CRC32s of the
+wiring, the layout, its settings, and the values and histories - and `""` when
+the server draws the screen. The page reads `twin` again only when that
+version changes; the controller's own values come with the live events.
 
 ## 7. The database
 
@@ -412,6 +443,12 @@ PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`
   offsets from the build's flash_args); **Set it up over USB** writes them
   from there. A chip with no build there is said in the dialog, with the
   command that makes it (../firmware/README.md).
+- **The screens' drawing** (`native/`): Owlos.Render builds the firmware's
+  `owl_gfx` and `owl_screen` into the library it draws with - `owlscreen.dll`
+  by `native\BUILD.BAT` with Visual Studio 2022's C++ tools on Windows,
+  `libowlscreen.so` by `native/build.sh` with `cc` on Linux - whenever one of
+  their C files is newer than the library, and puts it beside every program
+  that draws. So a server build needs a C compiler besides the .NET 9 SDK.
 - **RUN.BAT** starts the database, then the server in Development on 8845
   (`RUN.BAT 8846`: on 8846), the controllers' UDP on the same number, with
   the pages of `web\` and its files in `data\`.
@@ -433,14 +470,17 @@ PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`
   panel's reads (strips, cards, series), dashboards, the lockout and the
   guard, a restart (what PostgreSQL keeps), the C board (owlpc from
   ../firmware/pc, when Visual Studio's C++ tools are there: its wiring, a
-  wish, its display's picture pixel for pixel, 15 in 100 packets lost), the
+  wish, its display's picture pixel for pixel, 15 in 100 packets lost, a
+  screen it draws itself with the server's settings, another controller's
+  value and the histories, and that screen's twin for the panel), the
   admin with key, address and TOTP, and at the end reads every table back:
   no address typed and no board's token is anywhere in the database or the
   log. It prints PASS / FAIL a check and stops only the server it started.
 - **On Linux** the time zones of the displays come from tzdata (a slim
-  container image needs the package); their letters are built into
-  Owlos.Render and SkiaSharp brings its own native part, so no fontconfig and
-  no system fonts are needed. On Windows the zones have Windows' own names
+  container image needs the package); their pictures are drawn by
+  libowlscreen, which Owlos.Render builds from the firmware's C with the
+  system's C compiler (`cc`, from build-essential), so no fontconfig and no
+  system fonts are needed. On Windows the zones have Windows' own names
   (the server runs with invariant culture data, which has no IANA names
   there): the panel offers what the server knows.
 

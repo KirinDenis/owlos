@@ -32,4 +32,7 @@ public static class LiveKind
 
     /// <summary>A person saved a dashboard (Name "saved") or deleted it (Name "removed"); Value: its id. ThingId is empty. Its pages open elsewhere and the screens that show it are drawn again.</summary>
     public const string Dashboard = "dashboard";
+
+    /// <summary>A firmware build of the controller is queued, running, done or failed (Name: the build's id, Value: its state).</summary>
+    public const string Build = "build";
 }

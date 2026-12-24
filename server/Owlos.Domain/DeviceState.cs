@@ -8,11 +8,13 @@ public static class DeviceState
 {
     public const string Ok = "ok";
     public const string Starting = "starting";
+    /// <summary>It reads, and its numbers still settle: a CCS811's first 20 minutes.</summary>
+    public const string WarmingUp = "warming_up";
     public const string NoAnswer = "no_answer";
     public const string BadPins = "bad_pins";
     public const string UnknownDriver = "unknown_driver";
 
-    /// <summary>What is wrong, for a person; null when nothing is (ok, starting, or a word this server does not know yet).</summary>
+    /// <summary>What is wrong, for a person; null when nothing is (ok, starting, warming_up, or a word this server does not know yet).</summary>
     public static string? Problem(string state) => state switch
     {
         NoAnswer => "it does not answer: check its wires and its power",

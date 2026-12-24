@@ -28,7 +28,8 @@ using Owlos.Server.Startup;
 // and the controllers of DemoHouse as fake boards whose numbers move. The week
 // before the start is made up (DemoHistory), so the strip and the graphs have a
 // past; the Home dashboard is laid out, and the hall's displays show it and the
-// clock. Ctrl+C, or stopping the preview, ends it all: the server lives in this
+// clock; the bedroom's board gets a firmware built with its screen, and draws it itself.
+// Ctrl+C, or stopping the preview, ends it all: the server lives in this
 // process.
 
 int port = 8847;
@@ -162,7 +163,7 @@ Catalog catalog = CatalogFiles.Beside();
 DateTimeOffset start = DateTimeOffset.UtcNow;
 Dictionary<string, BoardClient> boards = new Dictionary<string, BoardClient>();
 List<Task> runs = new List<Task>();
-foreach (DemoThing t in things.Where(t => t.C.Story != DemoStory.Never))
+async Task<BoardClient> StartBoard(DemoThing t)
 {
     SetupLine line = SetupLine.Parse(t.SetupLine) ?? throw new InvalidOperationException($"not a setup line for {t.C.Name}");
     BoardSetup setup = new BoardSetup(t.C.Chip, "0.1.0", t.C.Board, new byte[] { 0x02, 0x0F, 0xA4, 0x00, 0x00, t.C.Last }, 1400);
@@ -176,6 +177,12 @@ foreach (DemoThing t in things.Where(t => t.C.Story != DemoStory.Never))
     board.Said += s => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {controller.Name}: {s}");
     boards[t.C.Key] = board;
     runs.Add(board.Run(stop.Token));
+    return board;
+}
+
+foreach (DemoThing t in things.Where(t => t.C.Story != DemoStory.Never))
+{
+    await StartBoard(t);
 }
 
 foreach ((string key, BoardClient board) in boards)
@@ -193,15 +200,30 @@ using (IServiceScope scope = app.Services.CreateScope())
     written = await DemoHistory.Write(scope.ServiceProvider.GetRequiredService<OwlosDb>(), catalog, things, start);
 }
 
-// -- a dashboard, as a person lays one out ------------------------------------------
+// -- the dashboards, as a person lays them out ---------------------------------------
 Guid home = await DemoDashboard.Make(http, web, things);
+Guid air = await DemoDashboard.MakeAir(http, web, things);
 
-// -- the displays: the hall's panel shows Home, its door and the living room's shelf the clock, at the house's time --
+// -- the displays: the hall's panel shows Home, its door and the living room's shelf the clock, the bedroom's board its
+// air, at the house's time --
 string houseZone = ScreenZones.Find(TimeZoneInfo.Local.Id) is null ? "UTC" : TimeZoneInfo.Local.Id;
 Guid ThingOf(string key) => things.First(t => t.C.Key == key).Id;
 await Must(http.PutAsJsonAsync($"/api/things/{ThingOf("hall")}/screens/panel", new { dashboardId = home, timeZone = houseZone }, web), "show Home in the hall");
 await Must(http.PutAsJsonAsync($"/api/things/{ThingOf("hall")}/screens/round", new { dashboardId = (Guid?)null, timeZone = houseZone }, web), "the door's clock");
 await Must(http.PutAsJsonAsync($"/api/things/{ThingOf("living")}/screens/shelf", new { dashboardId = (Guid?)null, timeZone = houseZone }, web), "the shelf's clock");
+await Must(http.PutAsJsonAsync($"/api/things/{ThingOf("bedroom")}/screens/screen", new { dashboardId = air, timeZone = houseZone }, web), "show Bedroom air on its board");
+
+// -- the bedroom's board gets a firmware built with that screen (docs/ARCHITECTURE.md 11.4): it starts again and draws
+// the screen itself, and the server sends it only the screen's settings --
+DemoThing selfDrawn = things.First(t => t.C.Key == DemoHouse.BuiltWithItsScreen);
+HttpResponseMessage blob = await Must(http.GetAsync($"/api/things/{selfDrawn.Id}/screens/screen/built.bin"), "the bedroom's screen as a build holds it");
+BoardClient selfDrawing = boards[selfDrawn.C.Key];
+int welcomed = selfDrawing.Welcomes;
+selfDrawing.Flashed(new[] { BoardScreen.FromBlob(await blob.Content.ReadAsByteArrayAsync()) });
+if (!await selfDrawing.Until(b => b.Welcomes > welcomed, TimeSpan.FromSeconds(40)))
+{
+    Console.WriteLine($"{selfDrawn.C.Key}: not welcomed again in 40 s after its new firmware - the panel shows it as it is");
+}
 
 Console.WriteLine();
 Console.WriteLine($"OWLOS panel demo: {site}");

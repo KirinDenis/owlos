@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.Extensions.Options;
 using Owlos.Domain;
+using Owlos.Protocol;
 
 namespace Owlos.Application;
 
@@ -9,7 +10,12 @@ namespace Owlos.Application;
 /// dashboard with the values of the owner's controllers as they are now and
 /// their history - or the clock, when it has none - at the display's size,
 /// in its time zone. The frame goes into ScreenFrames, where the controller's
-/// session finds it; the panel's preview is that same frame.
+/// session finds it; the panel's preview is that same frame. With it goes the
+/// screen as the controller would draw it itself (BuiltScreens): its layout's
+/// key and its settings, sent in place of the frame to a controller whose
+/// firmware was built with that layout - and for such a controller what only
+/// the server knows: the other controllers' values on the screen, and its
+/// histories in whole steps of the clock.
 /// </summary>
 public sealed class ScreenDrawer
 {
@@ -27,9 +33,10 @@ public sealed class ScreenDrawer
     private readonly IScreenPainter _painter;
     private readonly ScreenFrames _frames;
     private readonly ThingsOptions _things;
+    private readonly ScreensOptions _options;
 
     public ScreenDrawer(Accounts accounts, Catalog catalog, IScreens screens, IDashboards dashboards, IReadings readings, IScreenPainter painter,
-                        ScreenFrames frames, IOptions<ThingsOptions> things)
+                        ScreenFrames frames, IOptions<ThingsOptions> things, IOptions<ScreensOptions> options)
     {
         _accounts = accounts;
         _catalog = catalog;
@@ -39,6 +46,7 @@ public sealed class ScreenDrawer
         _painter = painter;
         _frames = frames;
         _things = things.Value;
+        _options = options.Value;
     }
 
     public async Task<DrawnScreen> Draw(Thing thing, Display display)
@@ -60,28 +68,126 @@ public sealed class ScreenDrawer
         int columns = 1;
         int rows = 1;
         IReadOnlyList<PictureTile> tiles;
+        List<TileSetting> settings = new List<TileSetting>();
+        List<OtherValue> others = new List<OtherValue>();
+        List<HistoryWanted> wanted = new List<HistoryWanted>();
         if (board is null)
         {
             tiles = new[] { new PictureTile(TileKind.Clock, 0, 0, 1, 1, "") };
+            settings.Add(new TileSetting("", TileSource.None, "", "", 0, 0, 0));
         }
         else if (board.Tiles.Count == 0)
         {
             tiles = new[] { new PictureTile(TileKind.Text, 0, 0, 1, 1, board.Name) { Foot = "No tiles yet." } };
+            settings.Add(new TileSetting(board.Name, TileSource.None, "", "", 0, 0, 0));
         }
         else
         {
             columns = board.Columns;
             rows = board.Rows;
-            tiles = await Tiles(board, thing.OwnerId, now, shows);
+            tiles = await Tiles(board, thing, now, shows, settings, others, wanted);
         }
 
         ScreenPicture picture = new ScreenPicture(display.Width, display.Height, display.Round, display.Mono, columns, rows, tiles, now,
-                                                  ScreenZones.Of(zone));
+                                                  ScreenZones.Of(zone))
+        {
+            Name = board?.Name ?? "",
+            Online = thing.IsOnline(now, _things.Online),
+        };
         ScreenFrame frame = _painter.Paint(picture);
         bool clocked = tiles.Any(t => t.Kind == TileKind.Clock || t.Note.Length > 0);
-        DrawnScreen drawn = new DrawnScreen(thing.Id, display.Device.Id, thing.OwnerId, frame, now, board?.Id, zone, shows, clocked);
+        ScreenBuild? build = Build(display.Device.Id, columns, rows, tiles, settings, ScreenZones.Of(zone), now, board?.Name ?? "");
+        if (build is not null && _frames.Drawing(thing.Id, display.Device.Id) is { Built: true })
+        {
+            build = await WithNews(build, _frames.Drawn(thing.Id, display.Device.Id)?.Build, others, wanted, now);
+        }
+
+        DrawnScreen drawn = new DrawnScreen(thing.Id, display.Device.Id, thing.OwnerId, frame, now, board?.Id, zone, shows, clocked)
+        {
+            Build = build,
+        };
         _frames.Put(drawn);
         return drawn;
+    }
+
+    /// <summary>The screen as its controller would draw it itself: null when a controller cannot lay it out.</summary>
+    public static ScreenBuild? Build(string device, int columns, int rows, IReadOnlyList<PictureTile> tiles, IReadOnlyList<TileSetting> settings,
+                                     TimeZoneInfo zone, DateTimeOffset now, string name)
+    {
+        if (!BuiltScreens.Fits(columns, rows, tiles) || settings.Count != tiles.Count)
+        {
+            return null;
+        }
+
+        byte[] layout = BuiltScreens.Layout(device, columns, rows, tiles);
+        uint key = BuiltScreens.Key(layout);
+        byte[] bytes = BuiltScreens.Settings(key, ZoneClock.Of(zone, now), name, settings);
+        return new ScreenBuild(layout, key, bytes, Crc32.Of(bytes));
+    }
+
+    /// <summary>
+    /// The build with what only the server knows for it (docs/PROTOCOL.md 8.2, 8.3): the other controllers' values as they stand, and the
+    /// histories - the build before's while they are the same ones and younger than Screens:GraphEveryMinutes, so that they change once in
+    /// that time at most.
+    /// </summary>
+    private async Task<ScreenBuild> WithNews(ScreenBuild build, ScreenBuild? before, IReadOnlyList<OtherValue> others,
+                                             IReadOnlyList<HistoryWanted> wanted, DateTimeOffset now)
+    {
+        byte[] values = others.Count == 0 ? Array.Empty<byte>() : BuiltScreens.Values(build.SettingsCrc, others);
+        byte[] histories = Array.Empty<byte>();
+        DateTimeOffset at = now;
+        if (before?.Histories is { } kept && before.SettingsCrc == build.SettingsCrc && before.HistoriesFor.SequenceEqual(wanted)
+            && now - before.HistoriesAt < _options.GraphEvery)
+        {
+            histories = kept;
+            at = before.HistoriesAt;
+        }
+        else if (wanted.Count > 0)
+        {
+            histories = BuiltScreens.Histories(build.SettingsCrc, await Histories(wanted, now));
+        }
+
+        return build with
+        {
+            Values = values,
+            ValuesCrc = Crc32.Of(values),
+            Histories = histories,
+            HistoriesCrc = Crc32.Of(histories),
+            HistoriesFor = wanted,
+            HistoriesAt = at,
+        };
+    }
+
+    /// <summary>
+    /// The histories on a screen in whole steps of the clock, closed steps only, counted once for every value of a controller over the same
+    /// span and steps. A screen whose histories would be more bytes than a controller takes gets fewer, longer steps.
+    /// </summary>
+    private async Task<IReadOnlyList<TileHistory>> Histories(IReadOnlyList<HistoryWanted> wanted, DateTimeOffset now)
+    {
+        // the bytes: 6 of the head, 16 of each history and 13 of each of its steps (docs/PROTOCOL.md 8.3)
+        int fit = ((BuiltScreens.MaxHistories - 6) / Math.Max(1, wanted.Count) - 16) / 13;
+        Dictionary<(Guid, int, int), (DateTimeOffset End, ILookup<string, ReadingStep> Steps)> counted =
+            new Dictionary<(Guid, int, int), (DateTimeOffset End, ILookup<string, ReadingStep> Steps)>();
+        List<TileHistory> histories = new List<TileHistory>();
+        foreach (HistoryWanted w in wanted)
+        {
+            int steps = Math.Clamp(Math.Min(w.Steps, fit), 1, BuiltScreens.MaxSteps);
+            (Guid, int, int) key = (w.ThingId, w.Hours, steps);
+            if (!counted.TryGetValue(key, out (DateTimeOffset End, ILookup<string, ReadingStep> Steps) c))
+            {
+                long stepMs = (long)w.Hours * 3_600_000 / steps;
+                long endMs = now.ToUnixTimeMilliseconds() / stepMs * stepMs;
+                DateTimeOffset from = DateTimeOffset.FromUnixTimeMilliseconds(endMs - stepMs * steps);
+                // a step more than the history's: the one still open, which does not go
+                IReadOnlyList<ReadingStep> all = await _readings.Steps(w.ThingId, null, null, from, stepMs / 1000.0, steps + 1);
+                c = (DateTimeOffset.FromUnixTimeMilliseconds(endMs), all.Where(s => s.Step < steps).ToLookup(s => s.Driver + "." + s.Name));
+                counted[key] = c;
+            }
+
+            histories.Add(new TileHistory(w.Tile, w.Bool, w.Hours * 3600, steps, c.End, c.Steps[w.Driver + "." + w.Name].ToList()));
+        }
+
+        return histories;
     }
 
     /// <summary>A graph's span in words, as the dashboard says it: "6 h", "1 day", "1 week".</summary>
@@ -105,8 +211,14 @@ public sealed class ScreenDrawer
         return hours % 24 == 0 ? $"{hours / 24} days" : $"{hours} h";
     }
 
-    private async Task<IReadOnlyList<PictureTile>> Tiles(Dashboard board, Guid ownerId, DateTimeOffset now, HashSet<string> shows)
+    /// <summary>
+    /// The dashboard's tiles with their values and history, and for a controller's own screen each one's settings, the other controllers'
+    /// values on it and the histories it shows.
+    /// </summary>
+    private async Task<IReadOnlyList<PictureTile>> Tiles(Dashboard board, Thing display, DateTimeOffset now, HashSet<string> shows,
+                                                         List<TileSetting> settings, List<OtherValue> others, List<HistoryWanted> wanted)
     {
+        Guid ownerId = display.OwnerId;
         Dictionary<Guid, Thing> things = (await _accounts.Things.ListOf(ownerId)).ToDictionary(t => t.Id);
         ILookup<Guid, ThingProperty> properties = (await _accounts.Things.PropertiesOf(ownerId)).ToLookup(p => p.ThingId);
         Dictionary<(Guid, int, int), ILookup<string, SeriesPoint>> histories = new Dictionary<(Guid, int, int), ILookup<string, SeriesPoint>>();
@@ -116,6 +228,7 @@ public sealed class ScreenDrawer
             if (!TileKind.ShowsValue(tile.Kind))
             {
                 tiles.Add(new PictureTile(tile.Kind, tile.X, tile.Y, tile.W, tile.H, tile.Title));
+                settings.Add(new TileSetting(tile.Title, TileSource.None, "", "", 0, 0, 0));
                 continue;
             }
 
@@ -133,11 +246,24 @@ public sealed class ScreenDrawer
             }
 
             PictureTile basic = new PictureTile(tile.Kind, tile.X, tile.Y, tile.W, tile.H, tile.Title.Length > 0 ? tile.Title : Label(t, tile));
+            TileSetting setting = Setting(tile, basic.Label, display.Id);
+            int place = tiles.Count;
+            settings.Add(setting);
             if (t is null || p is null)
             {
                 string why = t is null ? "Its controller is no longer here." : "Its controller has no such value now.";
                 tiles.Add(basic with { Look = TileLook.Missing, Foot = why });
+                if (setting.Source == TileSource.Other)
+                {
+                    others.Add(new OtherValue(place, t is null ? OtherState.NoController : OtherState.NoValue, PropertyType.Text, "", "", "", now));
+                }
+
                 continue;
+            }
+
+            if (setting.Source == TileSource.Other)
+            {
+                others.Add(new OtherValue(place, StateOf(t, p, now), p.Type, p.Name, p.Unit, p.Value, p.ReportedAt));
             }
 
             int hours = tile.Kind == TileKind.Graph ? Math.Max(1, tile.Hours) : 24;
@@ -147,12 +273,23 @@ public sealed class ScreenDrawer
             if (p.Type != PropertyType.Text && tile.Kind != TileKind.Gauge)
             {
                 history = await History(histories, t.Id, p, from, now, hours, points);
+                wanted.Add(new HistoryWanted(place, t.Id, p.Driver, p.Name, p.Type == PropertyType.Bool, hours, points));
             }
 
             tiles.Add(Tile(basic, tile, t, p, history, from, now, hours));
         }
 
         return tiles;
+    }
+
+    /// <summary>A value tile's settings: its label, its own value's device and name or another's, a gauge's ends, a graph's span.</summary>
+    private static TileSetting Setting(DashboardTile tile, string label, Guid display)
+    {
+        bool own = tile.ThingId == display;
+        float min = tile.Kind == TileKind.Gauge ? (float)(tile.Min ?? 0) : 0;
+        float max = tile.Kind == TileKind.Gauge ? (float)(tile.Max ?? 100) : 0;
+        ushort hours = tile.Kind == TileKind.Graph ? (ushort)Math.Clamp(tile.Hours, 1, ushort.MaxValue) : (ushort)0;
+        return new TileSetting(label, own ? TileSource.Own : TileSource.Other, own ? tile.Driver : "", own ? tile.Name : "", min, max, hours);
     }
 
     /// <summary>The value's steps from then, counted once for every value of its controller over that span.</summary>
@@ -170,6 +307,17 @@ public sealed class ScreenDrawer
         }
 
         return all[p.Driver + "." + p.Name].ToList();
+    }
+
+    /// <summary>How another controller's value stands, for a screen a controller draws itself (OtherState).</summary>
+    private byte StateOf(Thing t, ThingProperty p, DateTimeOffset now)
+    {
+        if (!t.IsOnline(now, _things.Online))
+        {
+            return OtherState.Offline;
+        }
+
+        return p.Desired is not null && !PropertyValue.Same(p.Type, p.Desired, p.Value) ? OtherState.Waiting : OtherState.Live;
     }
 
     private PictureTile Tile(PictureTile basic, DashboardTile tile, Thing t, ThingProperty p, IReadOnlyList<SeriesPoint> history, DateTimeOffset from,

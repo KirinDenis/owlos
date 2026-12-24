@@ -1,6 +1,7 @@
 // The sensors' own talk. DHT and DS18B20 are timed by hand (the skills' esp32-data-sources: dht22.md was
-// measured on the Air Quality board, ds18b20.md built to Maxim's AN126); BME280, SHT3x and BH1750 follow
-// their datasheets over i2c_bus.c. Only the bits' timing runs with interrupts off, never a wait.
+// measured on the Air Quality board, ds18b20.md built to Maxim's AN126); BME280, SHT3x, BH1750, CCS811,
+// HDC1080 and ADS1x15 follow their datasheets over i2c_bus.c. Only the bits' timing runs with interrupts off,
+// never a wait.
 #include "sensors.h"
 
 #include <math.h>
@@ -359,5 +360,134 @@ bool bh_read(i2c_bus *b, uint8_t addr, float *lux)
         return false;
     }
     *lux = (float)((d[0] << 8) | d[1]) / 1.2f;
+    return true;
+}
+
+/* -- CCS811 (ams's datasheet; the order of its start and STATUS read first were measured on the Air Quality
+ * board: the status byte inside the result never showed a new one there) ------------------------------------ */
+
+bool ccs_begin(i2c_bus *b, uint8_t addr)
+{
+    static const uint8_t reset[4] = { 0x11, 0xE5, 0x72, 0x8A };
+    if (!i2c_write(b, addr, 0xFF, reset, 4)) {
+        return false;                        // a soft reset, back to its boot mode: nothing answered it
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    uint8_t id = 0;
+    uint8_t status = 0;
+    if (!i2c_rd(b, addr, 0x20, &id, 1) || id != 0x81) {
+        return false;                        // HW_ID: 0x81 is a CCS811
+    }
+    if (!i2c_rd(b, addr, 0x00, &status, 1) || (status & 0x10) == 0) {
+        return false;                        // APP_VALID: it has its app
+    }
+    const uint8_t app_start = 0xF4;          // APP_START: its address alone, no data
+    if (!i2c_txrx(b, addr, &app_start, 1, NULL, 0)) {
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (!i2c_rd(b, addr, 0x00, &status, 1) || (status & 0x80) == 0) {
+        return false;                        // FW_MODE: the app runs
+    }
+    return i2c_wr(b, addr, 0x01, 0x10);      // MEAS_MODE: drive mode 1, a result every second
+}
+
+int ccs_read(i2c_bus *b, uint8_t addr, uint16_t *eco2, uint16_t *tvoc)
+{
+    uint8_t status = 0;
+    if (!i2c_rd(b, addr, 0x00, &status, 1)) {
+        return -1;
+    }
+    if ((status & 0x01) != 0) {
+        uint8_t why = 0;
+        i2c_rd(b, addr, 0xE0, &why, 1);      // reading ERROR_ID clears it
+        return -1;
+    }
+    if ((status & 0x08) == 0) {
+        return 0;                            // DATA_READY: nothing new since the last read
+    }
+    uint8_t d[4];
+    if (!i2c_rd(b, addr, 0x02, d, 4)) {      // ALG_RESULT_DATA: eCO2, then TVOC
+        return -1;
+    }
+    *eco2 = (uint16_t)((d[0] << 8) | d[1]);
+    *tvoc = (uint16_t)((d[2] << 8) | d[3]);
+    return 1;
+}
+
+bool ccs_climate(i2c_bus *b, uint8_t addr, float celsius, float humidity)
+{
+    if (!isfinite(celsius) || !isfinite(humidity) || humidity < 0.0f || humidity > 100.0f || celsius < -25.0f || celsius > 100.0f) {
+        return false;
+    }
+    /* ENV_DATA: the humidity, then the temperature counted from -25 C, each in 1/512 */
+    uint16_t h = (uint16_t)lrintf(humidity * 512.0f);
+    uint16_t t = (uint16_t)lrintf((celsius + 25.0f) * 512.0f);
+    const uint8_t env[4] = { (uint8_t)(h >> 8), (uint8_t)h, (uint8_t)(t >> 8), (uint8_t)t };
+    return i2c_write(b, addr, 0x05, env, 4);
+}
+
+/* -- HDC1080 (TI's datasheet; on the Air Quality board where its README says SI7021) ------------------------ */
+
+bool hdc_begin(i2c_bus *b, uint8_t addr)
+{
+    uint8_t maker[2] = { 0 };
+    uint8_t device[2] = { 0 };
+    if (!i2c_rd(b, addr, 0xFE, maker, 2) || !i2c_rd(b, addr, 0xFF, device, 2)) {
+        return false;
+    }
+    if (maker[0] != 0x54 || maker[1] != 0x49 || device[0] != 0x10 || device[1] != 0x50) {
+        return false;                        // TI's 0x5449, the HDC1080's 0x1050
+    }
+    const uint8_t both[2] = { 0x10, 0x00 };  // the heater off, temperature and humidity together, 14 bit each
+    return i2c_write(b, addr, 0x02, both, 2);
+}
+
+bool hdc_start(i2c_bus *b, uint8_t addr)
+{
+    const uint8_t go = 0x00;                 // the pointer to the temperature: a measurement starts
+    return i2c_txrx(b, addr, &go, 1, NULL, 0);
+}
+
+bool hdc_read(i2c_bus *b, uint8_t addr, float *celsius, float *humidity)
+{
+    uint8_t d[4];
+    if (!i2c_txrx(b, addr, NULL, 0, d, 4)) {
+        return false;                        // a plain read: it says no while it still measures (13 ms)
+    }
+    *celsius = (float)((d[0] << 8) | d[1]) * (165.0f / 65536.0f) - 40.0f;
+    *humidity = (float)((d[2] << 8) | d[3]) * (100.0f / 65536.0f);
+    return true;
+}
+
+/* -- ADS1015, ADS1115 (TI's datasheets: the ADS1015 keeps its 12 bits at the top of the same 16) ------------- */
+
+bool ads_read(i2c_bus *b, uint8_t addr, int channel, int range, float *volts)
+{
+    static const float FULL[6] = { 6.144f, 4.096f, 2.048f, 1.024f, 0.512f, 0.256f };
+    if (channel < 0 || channel > 3 || range < 0 || range > 5) {
+        return false;
+    }
+    /* OS: one conversion; MUX: this input against ground; PGA; single shot; 128 a second on the ADS1115
+     * (1600 on the ADS1015); the comparator off */
+    uint16_t config = (uint16_t)(0x8000 | ((4 + channel) << 12) | (range << 9) | 0x0100 | 0x0080 | 0x0003);
+    const uint8_t c[2] = { (uint8_t)(config >> 8), (uint8_t)config };
+    if (!i2c_write(b, addr, 0x01, c, 2)) {
+        return false;
+    }
+    uint8_t d[2] = { 0 };
+    for (int i = 0; i < 8; i++) {            // 8 ms at 128 a second
+        vTaskDelay(pdMS_TO_TICKS(2));
+        if (!i2c_rd(b, addr, 0x01, d, 2)) {
+            return false;
+        }
+        if ((d[0] & 0x80) != 0) {
+            break;                           // OS again: the conversion is done
+        }
+    }
+    if ((d[0] & 0x80) == 0 || !i2c_rd(b, addr, 0x00, d, 2)) {
+        return false;
+    }
+    *volts = (float)(int16_t)((d[0] << 8) | d[1]) * (FULL[range] / 32768.0f);
     return true;
 }

@@ -15,12 +15,12 @@
 #include <string.h>
 
 #include "board.h"
+#include "build_id.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "owl_version.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
 
@@ -212,7 +212,7 @@ static void json_escaped(char *out, size_t cap, const char *text)
 
 static void say_ready(void)
 {
-    printf("OWLOS READY owlos %s %s %s\n", OWLOS_VERSION, board_chip(), board_mac());
+    printf("OWLOS READY owlos %s %s %s\n", OWL_FIRMWARE, board_chip(), board_mac());
 }
 
 static void say_cfg(void)
@@ -231,7 +231,7 @@ static void say_cfg(void)
     printf("OWLOS CFG {\"firmware\":\"owlos\",\"version\":\"%s\",\"chip\":\"%s\",\"mac\":\"%s\",\"ssid\":\"%s\","
            "\"wifi\":\"%s\",\"ip\":\"%s\",\"setup\":%s,\"server\":\"%s\",\"port\":%u,\"id\":\"%s\",\"stage\":\"%s\","
            "\"error\":%u,\"devices\":%u}\n",
-           OWLOS_VERSION, board_chip(), board_mac(), ssid_json, net_wifi_words(), ip, status.setup ? "true" : "false",
+           OWL_FIRMWARE, board_chip(), board_mac(), ssid_json, net_wifi_words(), ip, status.setup ? "true" : "false",
            host_json, (unsigned)status.port, status.id, status.stage < 4 ? stages[status.stage] : "?",
            (unsigned)status.error, (unsigned)status.devices);
 }
