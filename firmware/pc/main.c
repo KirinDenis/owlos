@@ -1,0 +1,404 @@
+// The OWLOS firmware's protocol on a PC: owl_proto as the boards run it, its
+// devices made up, against a real server over UDP. For the server's rig and
+// for anyone who wants to watch a controller without one.
+//
+//   owlpc --line-file FILE [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32]
+//
+// FILE holds the setup line (owl1 ...): the line is a key, so it is never an
+// argument a process list shows. "--line-file -" takes it from the input
+// instead: then the board runs while that input stays open, and a program that
+// started it closes it to stop it (the server's rig does). --out writes each
+// display's picture as a BMP when it comes, before the line that says so.
+// --loss drops that share of the packets both ways, to make the retries work.
+// The last line it prints is "summary" and its counts.
+#define _CRT_SECURE_NO_WARNINGS
+#include <math.h>
+#include <time.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+
+#include "owl_crc.h"
+#include "owl_link.h"
+#include "owl_node.h"
+#include "owl_port.h"
+#include "owl_version.h"
+
+#pragma comment(lib, "ws2_32.lib")
+
+static owl_link link_;
+static owl_node node;
+static SOCKET sock = INVALID_SOCKET;
+static struct sockaddr_in server;
+static double loss;
+static uint32_t lose_state = 1;
+static const char *out_dir;
+static uint64_t born;
+static uint64_t last_sim;
+/* a PC keeps no count of its starts: the clock's seconds make each run newer than the last */
+static uint32_t boot_count;
+static int restarts;
+static int line_on_input;
+
+/* a display's picture as it comes, and its size */
+static uint16_t *canvas;
+static uint32_t canvas_at;
+static int canvas_w;
+static int canvas_h;
+
+static uint64_t now_ms(void)
+{
+    return GetTickCount64();
+}
+
+static int lose(void)
+{
+    if (loss <= 0) {
+        return 0;
+    }
+    lose_state = lose_state * 1103515245u + 12345u;
+    return ((lose_state >> 8) & 0xFFFF) / 65536.0 < loss;
+}
+
+static void send_packet(void *ctx, const uint8_t *packet, size_t len)
+{
+    (void)ctx;
+    if (!lose()) {
+        sendto(sock, (const char *)packet, (int)len, 0, (const struct sockaddr *)&server, sizeof server);
+    }
+}
+
+static void health(void *ctx, owl_health *h)
+{
+    (void)ctx;
+    h->uptime = (uint32_t)((now_ms() - born) / 1000);
+    h->heap = 182000;
+    h->heap_min = 151000;
+    h->rssi = -58;
+    h->channel = 6;
+    h->ip[0] = 192;
+    h->ip[1] = 168;
+    h->ip[2] = 1;
+    h->ip[3] = 77;
+    strcpy(h->ssid, "pcnet");
+    h->bssid[0] = 0x02;
+    h->temp = 415;
+}
+
+static void said(void *ctx, const char *what)
+{
+    (void)ctx;
+    printf("%s\n", what);
+    fflush(stdout);
+}
+
+static void wish(void *ctx, int value)
+{
+    (void)ctx;
+    (void)value;                            // the link set it already: a made-up relay is what it is told
+}
+
+static void displays_to_link(void)
+{
+    uint8_t devices[OWL_MAX_DISPLAYS];
+    int n = owl_node_displays(&node, devices, OWL_MAX_DISPLAYS);
+    owl_link_displays(&link_, devices, n);
+}
+
+static uint8_t keep_wiring(void *ctx, const uint8_t *bytes, size_t len, uint32_t crc)
+{
+    (void)ctx;
+    static owl_wiring fresh;
+    if (!owl_wiring_decode(bytes, len, &fresh)) {
+        return OWL_DONE_UNUSABLE;
+    }
+    node.wiring = fresh;
+    owl_node_build(&node);
+    link_.wiring_crc = node.wiring.count == 0 ? 0 : crc;
+    displays_to_link();
+    printf("wiring kept: %d devices\n", node.wiring.count);
+    return OWL_DONE_KEPT;
+}
+
+static bool frame_begin(void *ctx, uint8_t device, uint32_t *pixels)
+{
+    (void)ctx;
+    int w;
+    int h;
+    if (!owl_node_display_size(&node, device, &w, &h)) {
+        return false;
+    }
+    free(canvas);
+    canvas = (uint16_t *)calloc((size_t)w * h, sizeof(uint16_t));
+    if (canvas == NULL) {
+        return false;
+    }
+    canvas_w = w;
+    canvas_h = h;
+    canvas_at = 0;
+    *pixels = (uint32_t)(w * h);
+    return true;
+}
+
+static void frame_pixels(void *ctx, uint8_t device, const uint16_t *px, size_t n)
+{
+    (void)ctx;
+    (void)device;
+    for (size_t i = 0; i < n && canvas_at < (uint32_t)(canvas_w * canvas_h); i++) {
+        canvas[canvas_at++] = px[i];
+    }
+}
+
+static void put32(FILE *f, uint32_t v)
+{
+    fputc((int)(v & 255), f);
+    fputc((int)((v >> 8) & 255), f);
+    fputc((int)((v >> 16) & 255), f);
+    fputc((int)(v >> 24), f);
+}
+
+static void write_bmp(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) {
+        return;
+    }
+    uint32_t row = (uint32_t)((canvas_w * 3 + 3) & ~3);
+    fputc('B', f);
+    fputc('M', f);
+    put32(f, 54 + row * (uint32_t)canvas_h);
+    put32(f, 0);
+    put32(f, 54);
+    put32(f, 40);
+    put32(f, (uint32_t)canvas_w);
+    put32(f, (uint32_t)canvas_h);
+    put32(f, 1 | (24u << 16));
+    put32(f, 0);
+    put32(f, row * (uint32_t)canvas_h);
+    put32(f, 2835);
+    put32(f, 2835);
+    put32(f, 0);
+    put32(f, 0);
+    for (int y = canvas_h - 1; y >= 0; y--) {
+        for (int x = 0; x < canvas_w; x++) {
+            uint16_t c = canvas[y * canvas_w + x];
+            int r = (c >> 11) & 31;
+            int g = (c >> 5) & 63;
+            int b = c & 31;
+            fputc((b << 3) | (b >> 2), f);
+            fputc((g << 2) | (g >> 4), f);
+            fputc((r << 3) | (r >> 2), f);
+        }
+        for (uint32_t pad = (uint32_t)canvas_w * 3; pad < row; pad++) {
+            fputc(0, f);
+        }
+    }
+    fclose(f);
+}
+
+static void frame_end(void *ctx, uint8_t device, bool kept)
+{
+    (void)ctx;
+    if (kept) {
+        if (out_dir != NULL) {
+            /* written whole under another name, then put in place: a reader never sees half a picture */
+            char path[MAX_PATH];
+            char part[MAX_PATH];
+            snprintf(path, sizeof path, "%s\\%s.bmp", out_dir, node.wiring.devices[device].id);
+            snprintf(part, sizeof part, "%s.part", path);
+            write_bmp(part);
+            MoveFileExA(part, path, MOVEFILE_REPLACE_EXISTING);
+        }
+        uint32_t crc = owl_crc32(0, canvas, (size_t)canvas_w * canvas_h * 2);
+        printf("frame for %s: %dx%d, frame %08x, pixels %08x\n", node.wiring.devices[device].id, canvas_w, canvas_h, (unsigned)link_.tr_crc, (unsigned)crc);
+    } else {
+        printf("frame for %s not kept\n", device < node.wiring.count ? node.wiring.devices[device].id : "?");
+    }
+}
+
+static void restart(void *ctx)
+{
+    (void)ctx;
+    boot_count++;
+    restarts++;
+    link_.boot = boot_count;
+    link_.reset = 3;                        // ESP_RST_SW
+    owl_link_start(&link_, now_ms());
+}
+
+/* made-up readings that move: what each sensor of the wiring would say */
+static void simulate(uint64_t now)
+{
+    double t = (double)(now - born) / 1000.0;
+    for (int d = 0; d < node.wiring.count; d++) {
+        const char *drv = node.wiring.devices[d].driver;
+        double wave = sin(t / 30.0 + d);
+        int v;
+        if ((v = owl_node_value(&node, d, "temperature")) >= 0) {
+            owl_values_set_float(&node.values, v, (float)(21.5 + d + wave));
+        }
+        if ((v = owl_node_value(&node, d, "humidity")) >= 0) {
+            owl_values_set_float(&node.values, v, (float)(45.0 + 5.0 * wave));
+        }
+        if ((v = owl_node_value(&node, d, "pressure")) >= 0) {
+            owl_values_set_float(&node.values, v, (float)(1013.2 + wave));
+        }
+        if ((v = owl_node_value(&node, d, "light")) >= 0) {
+            owl_values_set_float(&node.values, v, (float)(300.0 + 200.0 * wave));
+        }
+        if ((v = owl_node_value(&node, d, "raw")) >= 0) {
+            owl_values_set_int(&node.values, v, (int32_t)(2048 + 1000 * wave));
+        }
+        if ((v = owl_node_value(&node, d, "volts")) >= 0) {
+            owl_values_set_float(&node.values, v, (float)(1.65 + 0.8 * wave));
+        }
+        if ((v = owl_node_value(&node, d, "online")) >= 0) {
+            owl_values_set_bool(&node.values, v, false);     // no partner on a PC
+        }
+        if (node.state[d] >= 0 && node.driver[d] != NULL) {
+            bool partner = node.wiring.devices[d].place != 0 || strcmp(drv, "partner") == 0;
+            owl_values_set_text(&node.values, node.state[d], partner ? "no_answer" : "ok");
+        }
+    }
+}
+
+/* the setup line: the first line of the file, or of the input for "-" */
+static int read_line(const char *path, char *line, size_t cap)
+{
+    line_on_input = strcmp(path, "-") == 0;
+    FILE *f = line_on_input ? stdin : fopen(path, "rb");
+    if (f == NULL) {
+        return 0;
+    }
+    int got = fgets(line, (int)cap, f) != NULL;
+    if (!line_on_input) {
+        fclose(f);
+    }
+    return got;
+}
+
+/* with the line on its input from a pipe, the board runs as long as the pipe is open */
+static int input_closed(void)
+{
+    if (!line_on_input) {
+        return 0;
+    }
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD ready = 0;
+    return GetFileType(in) == FILE_TYPE_PIPE && !PeekNamedPipe(in, NULL, 0, NULL, &ready, NULL);
+}
+
+int main(int argc, char **argv)
+{
+    const char *line_file = NULL;
+    int seconds = 0;
+    const char *chip = "esp32";
+    setvbuf(stdout, NULL, _IONBF, 0);       // a program reading the pipe sees each line as it is said
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--line-file") == 0 && i + 1 < argc) {
+            line_file = argv[++i];
+        } else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc) {
+            seconds = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+            out_dir = argv[++i];
+        } else if (strcmp(argv[i], "--loss") == 0 && i + 1 < argc) {
+            loss = atof(argv[++i]);
+        } else if (strcmp(argv[i], "--chip") == 0 && i + 1 < argc) {
+            chip = argv[++i];
+        } else {
+            fprintf(stderr, "owlpc --line-file FILE|- [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32]\n");
+            return 2;
+        }
+    }
+
+    char text[512];
+    owl_setup setup;
+    if (line_file == NULL || !read_line(line_file, text, sizeof text) || !owl_setup_parse(text, &setup)) {
+        fprintf(stderr, "no setup line that reads in the --line-file\n");
+        return 2;
+    }
+    SecureZeroMemory(text, sizeof text);
+
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    struct addrinfo *found = NULL;
+    char port[8];
+    snprintf(port, sizeof port, "%u", (unsigned)setup.port);
+    if (getaddrinfo(setup.host, port, &hints, &found) != 0 || found == NULL) {
+        fprintf(stderr, "the server's host does not resolve\n");
+        return 3;
+    }
+    memcpy(&server, found->ai_addr, sizeof server);
+    freeaddrinfo(found);
+    sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+
+    born = now_ms();
+    boot_count = (uint32_t)time(NULL);
+    owl_link_init(&link_);
+    memcpy(link_.id, setup.id, OWL_ID);
+    memcpy(link_.secret, setup.secret, OWL_SECRET);
+    SecureZeroMemory(&setup.secret, sizeof setup.secret);
+    link_.chip = chip;
+    link_.firmware = OWLOS_VERSION;
+    link_.board = "PC board";
+    link_.mac[0] = 0x02;                    // a locally made MAC, from the id
+    memcpy(link_.mac + 1, link_.id + 11, 5);
+    link_.boot = boot_count;
+    link_.reset = 1;                        // ESP_RST_POWERON
+    link_.values = &node.values;
+    link_.hooks.send = send_packet;
+    link_.hooks.health = health;
+    link_.hooks.said = said;
+    link_.hooks.wish = wish;
+    link_.hooks.wiring = keep_wiring;
+    link_.hooks.frame_begin = frame_begin;
+    link_.hooks.frame_pixels = frame_pixels;
+    link_.hooks.frame_end = frame_end;
+    link_.hooks.restart = restart;
+    owl_node_build(&node);
+    char id[33];
+    owl_id_text(link_.id, id);
+    printf("owlpc %s: controller %s, chip %s\n", OWLOS_VERSION, id, chip);
+    owl_link_start(&link_, now_ms());
+
+    uint8_t datagram[2048];
+    for (;;) {
+        uint64_t now = now_ms();
+        if ((seconds > 0 && now - born >= (uint64_t)seconds * 1000) || input_closed()) {
+            break;
+        }
+        fd_set read_set;
+        FD_ZERO(&read_set);
+        FD_SET(sock, &read_set);
+        struct timeval wait = { 0, 10000 };
+        if (select(0, &read_set, NULL, NULL, &wait) > 0) {
+            int n = recvfrom(sock, (char *)datagram, sizeof datagram, 0, NULL, NULL);
+            if (n > 0 && !lose()) {
+                owl_link_packet(&link_, datagram, (size_t)n, now_ms());
+            }
+        }
+        now = now_ms();
+        if (now - last_sim >= 1000) {
+            last_sim = now;
+            simulate(now);
+        }
+        owl_link_tick(&link_, now);
+    }
+
+    const char *stage = owl_link_stage_word(&link_);
+    owl_link_bye(&link_, now_ms());
+    printf("summary stage=%s welcomes=%u declares=%u reports=%u pings=%u wishes=%u wirings=%u frames=%u retries=%u restarts=%d values=%d\n",
+           stage, (unsigned)link_.welcomes, (unsigned)link_.declares, (unsigned)link_.reports,
+           (unsigned)link_.pings, (unsigned)link_.wishes, (unsigned)link_.wirings, (unsigned)link_.frames,
+           (unsigned)link_.retries, restarts, node.values.count);
+    closesocket(sock);
+    WSACleanup();
+    return 0;
+}

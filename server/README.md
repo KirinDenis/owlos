@@ -1,0 +1,462 @@
+# The OWLOS server
+
+The server OWLOS controllers talk to, and the panel of the people who own
+them. A person registers, adds a controller and gets its setup line; the
+controller (ESP32 family, ESP-IDF, one firmware for all of them) talks to the
+server over UDP (../docs/PROTOCOL.md): it says what it has and reports its
+values, and is sent what the person sets, the wiring set in the panel and the
+pictures for its displays. The history of every number is kept for graphs.
+The panel (`web/`), in place of the old Windows (WPF) admin, is a site:
+controllers, their values and graphs, dashboards, displays.
+
+Its base is the NOSTALGIA server - accounts, protection, the admin API, the
+same code style - moved onto Entity Framework Core and given things.
+ASP.NET Core 9, PostgreSQL 17 (chosen with vectors in mind: pgvector, later).
+
+```
+DB.BAT start                          the development database, once (section 8)
+RUN.BAT [port]                        the server on http://localhost:8845, its UDP on the same number
+dotnet test tests\Owlos.Tests         the unit tests
+dotnet run --project tests\ServerRig  the whole server against PostgreSQL
+dotnet run --project tests\PanelDemo  the panel with a made-up house in it (section 9)
+```
+
+## 1. Layers (clean architecture)
+
+Dependencies point inward only.
+
+```
+server/
+  Owlos.Domain/          entities and rules, no dependencies at all
+  Owlos.Protocol/        the controllers' protocol (../docs/PROTOCOL.md): packets,
+                         sealing, messages - the server's and the fake board's
+  Owlos.Application/     use cases + ports (interfaces); no ASP.NET, no SQL
+  Owlos.Render/          the displays' pictures, drawn with SkiaSharp and packed
+                         as frames (../docs/ARCHITECTURE.md 8)
+  Owlos.Infrastructure/  PostgreSQL (EF Core + Npgsql), migrations, SMTP / log
+                         mailer, password hashing, TOTP, clock
+  Owlos.Server/          HTTP: endpoints, middleware, authentication; the
+                         controllers' UDP gateway; the composition root
+  fonts/                 the displays' letters (DejaVu Sans Condensed, free)
+  web/                   the panel's pages (development: Site:Web)
+  web/lib/esptool/       esptool-js (Espressif, Apache 2.0): the panel writes firmware with it
+  web/firmware/          each chip's firmware for the panel, from ../firmware/BUILD.BAT (not in git)
+  tools/                 FirmwareCatalog (catalog/ into the firmware's C), FirmwarePack (a
+                         firmware build into web/firmware), secrets.ps1, db.ps1
+  tests/Owlos.Tests/     unit tests of everything, fakes in memory for the ports
+  tests/ServerRig/       the whole server against a real PostgreSQL
+  tests/FakeBoard/       a controller in C#, speaking the protocol over UDP
+  tests/PanelDemo/       the panel with a made-up house in it (section 9)
+```
+
+- **Domain**: User, Identity, Session, OneTimeToken, Ban, ActivityEvent;
+  Thing (with its wiring and its key), ThingProperty, Reading, ThingLink (a
+  stretch online); Dashboard and its tiles; Screen (what a display shows).
+  The rules live here: the shape of an e-mail, the password policy, a
+  property's id and the one spelling of its value, a tile's kinds.
+- **Application**: one class a use case; each takes a request and returns a
+  `Result` - an expected outcome (a wrong password, an old link, a value of
+  the wrong type) is a result, never an exception. Ports: IUsers, ISessions,
+  ITokens, IBans, IActivity, IAdminSecrets, ILoginLocks, IThings, IReadings,
+  ILinks, IBoardKeys, IDashboards, IScreens, IStoreHealth, IMailer,
+  IPasswordHasher, ITotp, IClock, IRandom, IScreenPainter (Owlos.Render's).
+- **Infrastructure**: the ports over PostgreSQL with EF Core (section 7).
+- **Server**: minimal APIs, one file of endpoints per area, each route a
+  named handler (`auth.MapPost("/login", Login)`), bodies bound with
+  `[FromBody]`; middleware for protection; the standard ASP.NET
+  authentication and authorization.
+- **The textbook ASP.NET Core way**: every service is in the DI container
+  and takes what it needs itself - `IOptions<T>` for its settings,
+  `ILogger<T>` for its log. Each layer registers its own:
+  `AddOwlosInfrastructure`, `AddOwlosApplication`, `AddOwlosServer`.
+  Start-up work is hosted services, one a file: DatabaseStartup (the database
+  answers, then the migrations), GuardStartup (the IP guard's blocks),
+  Maintenance (hourly clean-up), MailOutbox (the mail queue), UdpGateway (the
+  controllers' sessions), ScreenWorker (the displays' pictures). Program.cs
+  is only the table of contents.
+- **Who calls whom**: Server -> use cases -> Domain; the use cases reach
+  storage, mail and the clock only through their ports; Infrastructure
+  implements the ports and calls nothing. No endpoint calls a store itself.
+- **Code style**, kept by the build (`.editorconfig`, warnings are errors):
+  braces always, no `var`, plain code over clever, one class a file in the
+  server.
+- **Settings**: `Owlos.Server/appsettings.json` documents every key with its
+  default; `appsettings.<Environment>.json` over it (Development: RUN.BAT);
+  then user-secrets (Development only, outside the repository), environment
+  variables (`Section__Key`: a server's secrets) and the command line. Each
+  section is an options class bound with unknown keys refused, checked by its
+  attributes and its IValidateOptions on start: a typo, a wrong type, a value
+  out of range, no `Site:Url` / `Db:Connection` / `Accounts:Pepper`, an admin
+  key under 16 characters - each stops the start, all listed at once. A
+  database that does not answer stops it too: there is no server without a
+  database and no store in memory (the memory ports are the tests' fakes).
+- **Strict JSON**: a body with a field the call does not take, a value of the
+  wrong kind, or no JSON at all is refused - 400 `bad_request` - before any
+  use case runs (`UnmappedMemberHandling.Disallow`,
+  `RouteHandlerOptions.ThrowOnBadRequest`, Shield.BadRequests).
+
+## 2. Accounts
+
+**No e-mail address is kept.** The database holds only
+`email_key = HMAC-SHA256(pepper, lower(trim(email)))`; the pepper is a secret
+outside the database (`Accounts:Pepper`, 32 random bytes; it must be backed
+up apart from the database - lose it and no e-mail finds its account). An
+address lives only in memory, for the one request that needs it:
+registration (the verification mail), "forgot my password" (typed again),
+changing it (old and new typed). So the server never writes to a person on
+its own, the admin never sees an address (to find someone the admin types
+it, the server hashes it), and a leaked database shows none.
+
+- **Register**: e-mail + password + display name. A password of at least 10
+  characters, not the e-mail, not one of the commonest. The answer never says
+  whether the e-mail has an account: "check your mail".
+- **Verify e-mail**: a one-time link (32 random bytes, stored hashed, 24 h).
+  Until verified a person can sign in and look around, not enrol a thing.
+- **Sign in**: e-mail + password -> the cookie `owl_session` (32 random
+  bytes, stored hashed, HttpOnly, Secure behind https, SameSite=Lax, 30 days,
+  sliding). 5 wrong passwords for an account in 15 minutes lock it for 15
+  minutes, kept in the database (`login_locks`), so a restart forgives nobody.
+- **Recover**: the same answer whatever the e-mail; a one-time link for 30
+  minutes; using it ends every session of the account.
+- **Change password, change e-mail** (verified again), **sign out**, **sign
+  out everywhere**, **my sessions** (device, last used, end one).
+- **My data**: an export as JSON; delete my account (the state deleted, the
+  personal data wiped, the activity anonymised, the things deleted).
+- **Passwords**: PBKDF2-SHA256, 600 000 iterations, a 16-byte salt, stored
+  with their parameters so they can be raised later.
+- **Another way in later** (Google): an `identities` table (provider,
+  subject); nothing in the user table depends on how a person signs in.
+- **Mail**: `Mail:Mode=log` writes each mail to `data\mail`; `smtp` sends
+  from a background outbox, so the request that sends a mail answers at once.
+
+## 3. Protection
+
+What an application can do is done here; a flood that fills the line is the
+network's job (a proxy in front, the provider's filters).
+
+- **Rate limits** per client address: every request (a board's reports too),
+  stricter for `/api/auth/*`, `/api/me*`, `/api/things*`, `/admin/api/*`,
+  strictest for sign-in, register, verify, recover, reset and delete.
+- **The IP guard**: every bad sign is points against an address - a wrong
+  password, a rate-limit hit, a malformed request, a request too big, a
+  scanner's path or tool, a 404 flood, another site's Origin. 20 points in 10
+  minutes block the address for 15 minutes, then 1 hour, then 24 hours, kept
+  in the database. An allow-list is never blocked, and the machine itself
+  (127.0.0.0/8, ::1) is always on it. The block lands in memory at once; its
+  row is written after the request, unwaited for.
+- **Never punished**: a 404 the site's own page asked for, the files browsers
+  ask for by themselves (`/favicon.ico`, `/robots.txt`, ...), and **everything
+  a board does** - a stale token, a malformed report, a body too big on
+  `/api/thing/*`. An old board reporting every 10 s with a replaced token
+  must not block its owner's home; its token is 32 random bytes, so guessing
+  is no attack.
+- **The guard's journal**: the last 500 signs in memory (when, address, sign,
+  method and path without the query, User-Agent); the admin sees them.
+- **Scanners**: a scanner's path (`/.env`, `/.git/`, `/wp-login.php`, any
+  `.php`, ...) weighs 7 points, so three block; a scanner's User-Agent 5. Both
+  answer a plain 404. Matched by whole path segments; a unit test walks every
+  file under `web/` and proves none of ours is a probe.
+- **Bodies**: Kestrel's limit is 64 KB. A body announced over it is refused
+  with 413 `too_big` before anything reads it.
+- **Headers**: a Content-Security-Policy of this site only (`default-src
+  'self'`, no eval, `frame-ancestors 'none'`), nosniff, Referrer-Policy,
+  Permissions-Policy (the serial port for the site's own pages - the panel
+  sets a board up over USB - and no camera, USB, HID, Bluetooth, place or
+  payment), no-store, HSTS behind https.
+- **CSRF**: SameSite=Lax cookies + an Origin check on every state-changing
+  request that carries an Origin (a board sends none).
+- **Client address**: from the connection, or from X-Forwarded-For only when
+  the request comes from a proxy in `Net:Proxies`.
+- **Secrets** are never in a file of the repository: user-secrets in
+  development, environment variables on a server.
+- **Privacy**: activity keeps an address for `Privacy:KeepDays` (30), then
+  erases it; last_seen is written at most once a minute.
+
+## 4. The admin API - protected three times
+
+1. **Its own path and key**: `/admin/api/*` wants `Authorization: Bearer <admin
+   key>` (`Admin:Key`); without it the path answers 404, as if it were not there.
+2. **Only from allowed addresses**: `Admin:Allow` (addresses or CIDR); else 404.
+3. **An admin with a second factor**: e-mail, password and a TOTP code; the
+   session in the `X-Admin-Session` header, 30 minutes idle, 8 hours at most;
+   every action written to the activity. The TOTP secrets are sealed in the
+   database (AES-256-GCM, a key derived from the pepper, bound to the admin's
+   id). `Admin:RequireTotp=false` drops the code on a developer's machine only,
+   and the server warns at start.
+
+`dotnet Owlos.Server.dll admin create <email>` makes the first admin and
+prints its password and TOTP secret once, to that console only.
+
+What it offers: users (list and search - a whole typed address, a name, a
+state - never an address shown), a user's card (sessions, activity), block
+and unblock (a blocked person's boards are refused too), end sessions, mark
+verified, delete; statistics (users, things online, properties, registrations
+and sign-ins per day); protection (blocks, lift, block by hand, the guard's
+counters and journal); admins (make, remove, with TOTP); who is in the admin
+(live admin sessions, the last sign-ins, made and refused).
+
+## 5. The API for people
+
+```
+POST   /api/auth/register      {email, password, name}   -> 202 "check your mail"
+POST   /api/auth/verify        {token}                   -> 200
+POST   /api/auth/login         {email, password}         -> 200 + cookie
+POST   /api/auth/logout                                  -> 200
+POST   /api/auth/logout-all                              -> 200
+POST   /api/auth/recover       {email}                   -> 202
+POST   /api/auth/reset         {token, password}         -> 200
+GET    /api/me                                           -> {id, name, verified, role}
+PATCH  /api/me                 {name}                    -> 200
+POST   /api/me/password        {old, new}                -> 200
+POST   /api/me/email           {old, email, password}    -> 202
+GET    /api/me/sessions                                  -> [...]
+DELETE /api/me/sessions/{id}                             -> 200
+GET    /api/me/export                                    -> JSON
+DELETE /api/me                 {password}                -> 200
+GET    /health                                           -> 200 when the database answers
+```
+
+The links in the mails open `web/account.html#verify=<token>` and
+`#reset=<token>`. Who asks is decided by the standard authentication
+(Security/SessionAuth.cs): the scheme `owl` over the session cookie, `owl-admin`
+over the admin session, `owl-thing` over a board's token (section 6), each
+giving a ClaimsPrincipal, so `RequireAuthorization` and the policies `admin`
+and `thing` work as anywhere in ASP.NET.
+
+Every refusal is `{error: "code", message}` with a stable code (Domain/Errors.cs):
+`bad_request`, `bad_password`, `locked`, `blocked`, `not_verified`,
+`rate_limited`, `too_big`, `bad_thing_token`, `bad_property`, `bad_value`,
+`read_only`, `too_many`, ...
+
+## 6. Things
+
+A thing is one controller. Its values come from its devices, as its wiring
+names them: `dht1.temperature`, `relay1.on`, `sys.rssi`. The controller says
+what it has; the server keeps the last value of each, the history of the
+numbers, and the person's wishes.
+
+**A person's calls** (signed in; adding a controller needs a verified e-mail):
+
+```
+GET    /api/things                                        -> [thing]
+POST   /api/things             {name, chip}               -> 201 {thing, token, setupLine}  (the token and the line: this once)
+GET    /api/things/cards                                  -> [{thing, properties}]         (the list's cards)
+GET    /api/things/strips?hours=24                        -> [{thing, online, spans}]      (when each was online)
+GET    /api/things/{id}                                   -> {thing, properties}
+PATCH  /api/things/{id}        {name}                     -> 200
+DELETE /api/things/{id}                                   -> 200 (its properties, history, links and displays too)
+POST   /api/things/{id}/token                             -> {thing, token, setupLine}     (the old ones end at once)
+PUT    /api/things/{id}/properties/{driver}/{name} {value} -> the property, its wish set
+GET    /api/things/{id}/readings/{driver}/{name}?hours=24 -> [{at, value}]                (oldest first)
+GET    /api/things/{id}/series?hours=24&points=48[&driver=&name=] -> [{driver, name, type, unit, points}]
+GET    /api/things/{id}/wiring                            -> what is wired to it, what the board runs, its pins' notes
+PUT    /api/things/{id}/wiring {chip, devices}            -> the wiring; 400 bad_wiring with each problem
+GET    /api/things/{id}/links?days=7                      -> when it was online, how it dropped, restarts, where it was
+GET    /api/catalog                                       -> the chips (every pin) and the drivers, for the wiring
+GET    /api/live                                          -> server-sent events: values, online, offline, wishes, wirings, displays
+```
+
+A thing: `{id, name, board, firmware, chip, created, lastSeen, online,
+hasKey, devices, wiringOnBoard, lastReset, rssi, problems}`; online when
+heard from within `Things:OnlineSeconds` (60), offline at once after its
+goodbye. A property: `{driver, name, type, access, unit, value, reportedAt,
+desired, desiredAt}`. A series step: the average, the lowest and the
+highest of its readings. Another person's thing answers 404 `not_found` to
+every call - "not yours" and "none" are one. One person has
+`Things:MaxThingsPerPerson` (32) things at most.
+
+**The wiring** is the person's: which driver sits on which pins, with which
+options, chosen in the panel from the catalog (`../catalog`: the chips with
+every pin, the drivers with their pins, options and values). It is kept only
+when every device fits the chip - each problem is named at its device - and
+the controller takes it by a transfer (../docs/PROTOCOL.md 6): one firmware,
+whatever is wired.
+
+**A controller over UDP**, the firmware's way (`Boards:*`): the setup line,
+`owl1 <host> <port> <id> <secret>`, tells it where the server is and opens
+its sealed session (AES-128-GCM). It says HELLO, declares its values,
+reports them as they change and pings every `Boards:PingSeconds` (20); the
+server sends it wishes, its wiring and its displays' pictures at once. A
+controller behind another (over ESP-NOW) has its packets FORWARDed, sealed
+with its own key; an Arduino on a controller's UART is part of that
+controller's wiring (PROTOCOL.md 9). Each stretch online is kept as a link -
+how it ended (a goodbye, a restart, silence), its signal, where it was - for
+`Boards:KeepLinksDays` (365).
+
+**A board over HTTP**, the first way, stays for a board that cannot speak UDP; the
+secret of its setup line is its token:
+
+```
+POST /api/thing/report
+Authorization: Bearer <the thing's token>
+{"board": "esp32s3", "firmware": "owlos 2.0.0",
+ "properties": [
+   {"driver": "bme280", "name": "temperature", "type": "float", "access": "read",  "unit": "C", "value": "21.5"},
+   {"driver": "led",    "name": "on",          "type": "bool",  "access": "write", "unit": "",  "value": "false"}]}
+
+-> 200 {"desired": [{"driver": "led", "name": "on", "value": "true"}], "reportEverySeconds": 10}
+```
+
+- **Ids**: a driver's and a property's id is a short word of small letters,
+  digits and `_`, starting with a letter (`^[a-z][a-z0-9_]{0,31}$`).
+- **Types**: `text`, `int`, `float`, `bool`. **Access**: `read` (the board
+  only reports it; the default) or `write` (a person may set it).
+- **Values travel as text**, in one spelling the board's C and the browser
+  read alike: numbers with a point and no thousands (`21.5`, `-7`), booleans
+  `true` / `false` (`1`, `0` and any case are taken and kept as `true` /
+  `false`); trimmed, 256 characters at most, no control characters. A unit
+  16 characters at most; a board's and a firmware's name 40.
+- **A report is all or nothing**: one bad property (a bad id, a value not of
+  its type, a property named twice) refuses it - 400 `bad_property` or
+  `bad_value` - and nothing of it is kept. A thing has `Things:MaxProperties`
+  (128) properties at most, known and new together.
+- **Wishes**: a person sets a writable property; the value is normalised to
+  its type (400 `bad_value`), a read-only one is refused (409 `read_only`).
+  Every report's answer carries every wish until the board reports that
+  value; a wish not carried out in 10 minutes is dropped, and so is one whose
+  property the board now reports read-only. The board need not remember
+  anything: it sets what the answer says, and reports again.
+- **The history**: the numbers (int, float, bool as 1 / 0; not text) go into
+  `readings`, one a property every `Things:ReadingEverySeconds` (60) at most,
+  however often the board reports; kept `Things:KeepReadingsDays` (90), then
+  the hourly clean-up erases them. A graph asks 1 to 2160 hours and gets the
+  newest `Things:MaxReadings` (5000), oldest first.
+- **The token**: 32 random bytes (base64url, 43 characters), shown once at
+  enrolment or renewal; only its SHA-256 is kept. A board's refusals: 401
+  `bad_thing_token` (none, wrong, replaced, the thing or its owner's account
+  deleted), 403 `blocked` (its owner is blocked), 400, 413. None of them is
+  ever a point of the IP guard (section 3).
+- **Reports** come every `reportEverySeconds` of the last answer (10): the
+  server can slow its boards down without a firmware change.
+
+**Dashboards**: a person's own pages of tiles, of any of their controllers'
+values (../docs/ARCHITECTURE.md 7):
+
+```
+GET    /api/dashboards                                    -> [dashboard]
+POST   /api/dashboards         {name}                     -> 201 the dashboard, no tiles yet
+GET    /api/dashboards/{id}                               -> {id, name, columns, rows, tiles, created, updated}
+PUT    /api/dashboards/{id}    {name, columns, tiles}     -> the whole dashboard; 400 bad_dashboard with the first problem
+DELETE /api/dashboards/{id}                               -> 200
+```
+
+A tile: `{kind, x, y, w, h, title, thing, driver, name, min, max, hours}` on
+the dashboard's grid, none on another; the kinds `value`, `gauge` (a number
+between min and max), `graph` (over hours), `switch` (a value the person
+may set), `text` (its title) and `clock`. A tile of a value names one of
+the person's own controllers'; the first problem is said with the tile's
+number.
+
+**Displays**: what the server draws for each display of the person's
+controllers (../docs/ARCHITECTURE.md 8):
+
+```
+GET    /api/screens                                       -> [display]: what it shows, how it stands
+GET    /api/screens/zones                                 -> [{id, offset, january, july}]: the time zones this server knows
+PUT    /api/things/{id}/screens/{device} {dashboardId, timeZone} -> the display (dashboardId null: the clock)
+GET    /api/things/{id}/screens/{device}/picture.png      -> the picture it is sent, as a PNG
+```
+
+A display: `{thingId, thingName, online, device, title, driver, driverTitle,
+width, height, round, mono, dashboardId, timeZone, timeZoneKnown, state,
+picture, drawnAt, bytes, shownSince}` - `state` one of `shown`, `sending`,
+`offline`, `wiring` (its controller does not run its wiring yet), `no_key`
+(never set up), `too_big` and `unusable` (its controller refused the
+picture); `picture` the CRC32 of the frame, in hex. A time zone is one this
+server knows (400 `bad_request` else; `offset`, `january`, `july` in
+minutes); one it no longer knows is drawn in UTC, and the panel says so.
+
+## 7. The database
+
+PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`:
+
+- **OwlosDb** maps every table by hand: snake_case names, enums kept as words
+  (`'active'`, `'admin'`, `'float'`) with CHECK constraints, the indexes the
+  queries need. Tables: users, identities, sessions, tokens, bans, activity,
+  admin_totp, login_locks, things, thing_properties, readings, thing_links,
+  dashboards, screens.
+- **All times are UTC** (the clock gives UtcNow; Npgsql keeps `timestamptz`
+  and refuses another offset).
+- **One store a port** (EfUsers, EfThings, EfReadings, ...): singletons that
+  take a short-lived context from `IDbContextFactory<OwlosDb>` for each call;
+  `ExecuteUpdate` / `ExecuteDelete` where a change must be one statement
+  (a one-time token taken, a lock counted).
+- **Migrations** live in `Data/Migrations` and are applied at every start
+  (DatabaseStartup, before anything else; `admin create` too). A new one,
+  from the `server` folder:
+
+  ```
+  dotnet ef migrations add <Name> --project Owlos.Infrastructure --startup-project Owlos.Infrastructure --output-dir Data\Migrations
+  ```
+
+  The tools build the model from OwlosDbDesignFactory and open no database.
+  Read the new migration before it goes in; and check that
+  `OwlosDbModelSnapshot.cs` stayed in `Data/Migrations` (given `--namespace`,
+  an older dotnet-ef put it in a folder of its own).
+
+## 8. Running and testing
+
+- **The development database**: `DB.BAT start` unpacks PostgreSQL 17 into
+  `.pgdev\` (bin, lib and share only) from the official Windows binaries zip,
+  which goes in `.pgdev\download\postgresql-17.11-5-windows-x64-binaries.zip`
+  (postgresql.org/download/windows); makes the databases `owlos` and
+  `owlos_test` on localhost:5443 with a random password, and writes the
+  connection into the user-secrets (`Db:Connection`). No service, no install;
+  `DB.BAT stop`, `DB.BAT status`. `.pgdev\` and `data\` are not in git.
+- **The secrets** of development: `tools\secrets.ps1 ensure` makes the pepper
+  and the admin key in the user-secrets (`owlos-server`) when they are
+  missing - RUN.BAT calls it. It never prints a value.
+- **Firmware for the panel**: `..\firmware\BUILD.BAT <chip>` (or `all`) builds
+  the firmware with ESP-IDF 5.5 and, when the build comes right, copies its
+  parts to `web\firmware\<chip>\` with a `manifest.json` (`tools/FirmwarePack`,
+  offsets from the build's flash_args); **Set it up over USB** writes them
+  from there. A chip with no build there is said in the dialog, with the
+  command that makes it (../firmware/README.md).
+- **RUN.BAT** starts the database, then the server in Development on 8845
+  (`RUN.BAT 8846`: on 8846), the controllers' UDP on the same number, with
+  the pages of `web\` and its files in `data\`.
+- **Unit tests** (`tests/Owlos.Tests`): every use case with the ports in
+  memory and a clock that moves when told - accounts, lockout, the guard,
+  the admin, things, reports, wishes, the history, the clean-up, wirings and
+  the catalog, dashboards, the displays' drawing and frames - the protocol
+  (every message, the sealing), the UDP gateway end to end with fake boards
+  (sessions, wishes, transfers, children, a display's frames), and the
+  server's own pieces (authentication, CSRF, headers, body limits).
+- **ServerRig** (`tests/ServerRig`): the whole server, built and started on a
+  free port against `owlos_test` (never `owlos`: it empties its database
+  first), with settings of its own only. It checks the start's refusals, the
+  headers, an account from register to delete, a board from enrolment to a
+  replaced token - reports, wishes, the history, refusals, another person's
+  404s - a controller over UDP (HELLO to goodbye, a wish at once, a wiring by
+  transfer, a restart, its links, the live stream), a display (its first
+  picture as a frame, the zones, its PNG, another person's 404s), the
+  panel's reads (strips, cards, series), dashboards, the lockout and the
+  guard, a restart (what PostgreSQL keeps), the C board (owlpc from
+  ../firmware/pc, when Visual Studio's C++ tools are there: its wiring, a
+  wish, its display's picture pixel for pixel, 15 in 100 packets lost), the
+  admin with key, address and TOTP, and at the end reads every table back:
+  no address typed and no board's token is anywhere in the database or the
+  log. It prints PASS / FAIL a check and stops only the server it started.
+- **On Linux** the time zones of the displays come from tzdata (a slim
+  container image needs the package); their letters are built into
+  Owlos.Render and SkiaSharp brings its own native part, so no fontconfig and
+  no system fonts are needed. On Windows the zones have Windows' own names
+  (the server runs with invariant culture data, which has no IANA names
+  there): the panel offers what the server knows.
+
+## 9. The panel demo
+
+`dotnet run --project tests\PanelDemo -c Release -- --port 8847` is the panel
+with a house in it, to look at its pages: the whole server in that one
+process on localhost - the pages from `web\`, the controllers' UDP on the
+same port number - with its own database `owlos_panel`, dropped and made
+anew at every start (never `owlos`). It registers a person (a new password
+at every start, in `data\panel\demo.txt`), adds the controllers of DemoHouse
+and wires them as a person does in the panel, runs each as a fake board
+(tests/FakeBoard) whose numbers move, makes up a past (DemoHistory: a week
+of each one's links, a day of readings) for the strips and the graphs, lays
+out the Home dashboard, and
+gives the hall's displays their pictures: its 480x320 panel shows Home, its
+round one and the living room's OLED the clock, at this machine's time. The
+garage says goodbye a minute in; the workshop was never set up. Ctrl+C ends
+it all.

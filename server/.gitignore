@@ -1,0 +1,6 @@
+# The development database (DB.BAT): the portable PostgreSQL, its archive and its data.
+/.pgdev/
+# The server's own files in development (RUN.BAT's Data:Dir) and the rig's runs: mails, logs.
+/data/
+# The firmware for the panel to flash (firmware/BUILD.BAT copies each chip's build there).
+/web/firmware/

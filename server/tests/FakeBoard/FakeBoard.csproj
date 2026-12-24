@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A controller in C#: the board's side of docs/PROTOCOL.md over real UDP.
+       The tests and the rig drive it (BoardClient); run alone it is a board
+       that reports made-up values to a server (README.md 9). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>Owlos.FakeBoard</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Owlos.Protocol\Owlos.Protocol.csproj" />
+  </ItemGroup>
+
+</Project>

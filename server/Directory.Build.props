@@ -1,0 +1,7 @@
+<Project>
+  <!-- The code-style rules of .editorconfig checked at every build (with
+       TreatWarningsAsErrors, a body without braces stops the build). -->
+  <PropertyGroup>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+  </PropertyGroup>
+</Project>

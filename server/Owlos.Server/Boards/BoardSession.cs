@@ -1,0 +1,677 @@
+using System.Threading.Channels;
+using Owlos.Application;
+using Owlos.Domain;
+using Owlos.Protocol;
+
+namespace Owlos.Server.Boards;
+
+/// <summary>
+/// One controller's session (docs/PROTOCOL.md 7): its keys and its replay
+/// window, the server's one message in flight (SET, START, DONE...) and one
+/// transfer of chunks - its wiring, or a picture for one of its displays
+/// (docs/PROTOCOL.md 8), drawn by the ScreenWorker. A loop of its own
+/// handles its items one at a time - a packet, the clock's tick, the news -
+/// so its state is never touched by two threads, and a slow database holds
+/// up this controller only.
+/// </summary>
+public sealed class BoardSession
+{
+    /// <summary>Items a session may be behind; past it, packets are dropped (the controller sends them again).</summary>
+    public const int Backlog = 256;
+
+    /// <summary>A transfer that failed is started again this much later, this many times in a session.</summary>
+    public static readonly TimeSpan TransferPause = TimeSpan.FromSeconds(5);
+    public const int TransferTries = 3;
+
+    private readonly UdpGateway _gateway;
+    private readonly BoardParts _parts;
+    private readonly ILogger _log;
+    private readonly Channel<SessionItem> _inbox;
+    private readonly Sealer _open;
+    private readonly Sealer _seal;
+    private readonly ReplayWindow _replay = new();
+    private readonly Outbox _outbox = new();
+    private readonly DeclarationParts _declareParts = new();
+    private readonly Dictionary<byte, WireValue> _wishes = new();
+    private uint _seq = 1;
+    private IReadOnlyList<DeclaredValue> _declared;
+    private bool _declaredKnown;
+    private TransferSender? _transfer;
+    private TransferStage _stage = TransferStage.None;
+    private byte _transferNumber;
+    private long _wiringSent;
+    private int _transferFailures;
+    private DateTimeOffset _transferAfter;
+    // The frame going (its display device, its CRC), and the one that failed last and how often: tried TransferTries times, then not until another is drawn.
+    private string _frameDevice = "";
+    private uint _frameCrc;
+    private uint _frameFailedCrc;
+    private int _frameFailures;
+    private bool _ended;
+
+    public BoardSession(UdpGateway gateway, BoardParts parts, ushort number, HelloTaken taken, LinkKeys keys, BoardPath path, int mtu, DateTimeOffset now)
+    {
+        _gateway = gateway;
+        _parts = parts;
+        _log = parts.Logs.CreateLogger<BoardSession>();
+        _inbox = Channel.CreateBounded<SessionItem>(new BoundedChannelOptions(Backlog) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
+        _open = new Sealer(keys.BoardToServer);
+        _seal = new Sealer(keys.ServerToBoard);
+        Number = number;
+        Thing = taken.Thing;
+        Link = taken.Link;
+        Path = path;
+        Mtu = mtu;
+        LastHeard = now;
+        _declared = taken.Declared;
+        _declaredKnown = !taken.DeclareNow;
+    }
+
+    public ushort Number { get; }
+    public Guid ThingId => Thing.Id;
+    public Thing Thing { get; private set; }
+    public ThingLink Link { get; }
+    /// <summary>The way to the controller: the address its last packet came from, or its gateway.</summary>
+    public BoardPath Path { get; private set; }
+    /// <summary>The largest packet the controller takes (its HELLO's mtu, and what its way carries).</summary>
+    public int Mtu { get; }
+    public DateTimeOffset LastHeard { get; private set; }
+    public Task Loop { get; private set; } = Task.CompletedTask;
+
+    private int MaxBody => Mtu - Packets.HeaderSize - Packets.TagSize;
+
+    /// <summary>An item for the loop; false when the session is behind (or over) and the item is dropped.</summary>
+    public bool Post(SessionItem item) => _inbox.Writer.TryWrite(item);
+
+    /// <summary>WELCOME (seq 1), before the loop starts: the only packet sent from outside it.</summary>
+    public void Welcome(byte[] serverNonce, Welcome welcome, DateTimeOffset now)
+    {
+        WireWriter w = new WireWriter();
+        welcome.Write(w);
+        _gateway.SendTo(Path, _seal.Seal(PacketType.Welcome, Number, 1, PacketFlags.None, serverNonce, w.ToArray()));
+        _wiringSent = 0;
+        if (Thing.WiringCrc != Thing.BoardWiringCrc)
+        {
+            _transferAfter = now;
+        }
+    }
+
+    public void Start(CancellationToken stop) => Loop = Task.Run(() => Run(stop), CancellationToken.None);
+
+    private bool WiringWanted => Thing.WiringCrc != Thing.BoardWiringCrc && _transferFailures < TransferTries;
+
+    /// <summary>The controller runs the wiring the server has: a display's number in a PING or a START means the same device on both sides.</summary>
+    private bool WiringInStep => Thing.WiringCrc == Thing.BoardWiringCrc;
+
+    private async Task Run(CancellationToken stop)
+    {
+        try
+        {
+            await foreach (SessionItem item in _inbox.Reader.ReadAllAsync(stop))
+            {
+                try
+                {
+                    await Handle(item);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    _log.LogError(e, "controller {Thing}: {Item} failed", ThingId, item.GetType().Name);
+                }
+
+                if (_ended)
+                {
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // the server stops
+        }
+        finally
+        {
+            _inbox.Writer.TryComplete();
+            _open.Dispose();
+            _seal.Dispose();
+        }
+    }
+
+    private async Task Handle(SessionItem item)
+    {
+        switch (item)
+        {
+            case PacketItem p:
+                await OnPacket(p.Packet, p.Header, p.Path);
+                break;
+            case TickItem t:
+                await OnTick(t.Now);
+                break;
+            case LiveItem l:
+                await OnLive(l.Event);
+                break;
+            case ForwardOutItem f:
+                Send(PacketType.Forward, Body(w => new ForwardMessage(f.Link, f.Address, f.Packet).Write(w)));
+                break;
+            case StopItem s:
+                await End(s.Reason);
+                break;
+        }
+    }
+
+    private DateTimeOffset Now => _parts.Clock.UtcNow;
+
+    private async Task OnPacket(byte[] packet, PacketHeader h, BoardPath path)
+    {
+        if (h.IsPlain)
+        {
+            return;
+        }
+
+        byte[]? body = _open.Open(packet, h);
+        if (body is null || !_replay.Fresh(h.Seq))
+        {
+            // Not sealed with this session's key, or a packet seen before: dropped without an answer.
+            return;
+        }
+
+        _replay.Mark(h.Seq);
+        DateTimeOffset now = Now;
+        // The controller may come from another address now (its router's NAT moved): the seal says it is the controller.
+        Path = path;
+        LastHeard = now;
+        Link.Heard(now, (h.Flags & PacketFlags.Retry) != 0);
+        Thing.Heard(now);
+        try
+        {
+            WireReader r = new WireReader(body);
+            switch (h.Type)
+            {
+                case PacketType.Ack:
+                    await OnAck(Ack.Read(r), now);
+                    break;
+                case PacketType.Ping:
+                    await OnPing(h, Ping.Read(r));
+                    break;
+                case PacketType.Declare:
+                    await OnDeclare(h, DeclarePart.Read(r));
+                    break;
+                case PacketType.Report:
+                    await OnReport(h, r);
+                    break;
+                case PacketType.Forward:
+                    if (Path.Gateway is null)
+                    {
+                        ForwardMessage f = ForwardMessage.Read(r);
+                        _gateway.Dispatch(f.Inner, BoardPath.Via(this, f.Link, f.Address));
+                    }
+
+                    break;
+            }
+        }
+        catch (ProtocolException e)
+        {
+            _log.LogDebug("controller {Thing}: a {Type} that does not read: {Why}", ThingId, h.Type, e.Message);
+        }
+
+        if ((h.Flags & PacketFlags.Bye) != 0)
+        {
+            await End(LinkEnd.Bye);
+        }
+    }
+
+    private async Task OnPing(PacketHeader h, Ping ping)
+    {
+        SendAck(Ack.Of(h.Seq));
+        Result<ReportAnswer> r = await _parts.Ping.Handle(Thing, Link, ping);
+        if (!r.Ok)
+        {
+            _log.LogWarning("controller {Thing}: its PING's values were refused: {Why}", ThingId, r.Error!.Message);
+        }
+
+        if (ping.Frames.Count > 0 && WiringInStep)
+        {
+            // What each display shows: after a restart none (0), and the picture is sent again.
+            IReadOnlyList<Display> displays = Display.Of(_parts.Catalog, Thing.Wiring);
+            foreach (FrameShown f in ping.Frames)
+            {
+                Display? d = displays.FirstOrDefault(x => x.Number == f.Device);
+                if (d is not null)
+                {
+                    _parts.Frames.Shows(ThingId, d.Device.Id, f.Crc, Now);
+                }
+            }
+        }
+    }
+
+    private async Task OnDeclare(PacketHeader h, DeclarePart part)
+    {
+        SendAck(Ack.Of(h.Seq));
+        IReadOnlyList<DeclaredValue>? whole = _declareParts.Add(part);
+        if (whole is null)
+        {
+            return;
+        }
+
+        string? wrong;
+        try
+        {
+            wrong = await _parts.Declare.Handle(Thing, whole);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // Not kept: the session ends, and the controller's next HELLO is asked to DECLARE again.
+            _log.LogError(e, "controller {Thing}: its DECLARE could not be kept", ThingId);
+            SendError(ErrorCode.NoSession, "again", bye: true);
+            await End(LinkEnd.Dropped);
+            return;
+        }
+
+        if (wrong is not null)
+        {
+            _log.LogWarning("controller {Thing}: its DECLARE is refused: {Why}", ThingId, wrong);
+            SendError(ErrorCode.Refused, "bad declare", bye: true);
+            await End(LinkEnd.Dropped);
+            return;
+        }
+
+        _declared = whole;
+        _declaredKnown = true;
+    }
+
+    private async Task OnReport(PacketHeader h, WireReader r)
+    {
+        if (!_declaredKnown)
+        {
+            // A REPORT before its DECLARE was taken: no ACK, so the controller sends it again.
+            return;
+        }
+
+        ValueList list = ValueList.Read(r, n => n < _declared.Count ? _declared[n].Kind : null);
+        Result<IReadOnlyList<ValueEntry>> wishes = await _parts.Report.Handle(Thing, _declared, list.Entries);
+        IReadOnlyList<ValueEntry> open = Array.Empty<ValueEntry>();
+        if (wishes.Ok)
+        {
+            open = wishes.Value!;
+        }
+        else
+        {
+            _log.LogWarning("controller {Thing}: its REPORT is refused: {Why}", ThingId, wishes.Error!.Message);
+        }
+
+        ValueList carried = ValueList.Split(open, MaxBody - 4)[0];
+        foreach (ValueEntry e in carried.Entries)
+        {
+            _wishes.Remove(e.Number);
+        }
+
+        SendAck(Ack.Wishes(h.Seq, carried));
+    }
+
+    private async Task OnAck(Ack ack, DateTimeOffset now)
+    {
+        if (_outbox.Busy)
+        {
+            PacketType type = _outbox.Type!.Value;
+            object? note = _outbox.Note;
+            if (_outbox.Acked(ack.Acked))
+            {
+                if (type == PacketType.Start)
+                {
+                    await OnStartAck(ack, now);
+                }
+                else if (type == PacketType.Done)
+                {
+                    await OnDoneAck(ack, now);
+                }
+                else if (type == PacketType.Set && note is ValueList sent)
+                {
+                    foreach (ValueEntry e in sent.Entries)
+                    {
+                        if (_wishes.TryGetValue(e.Number, out WireValue v) && v == e.Value)
+                        {
+                            _wishes.Remove(e.Number);
+                        }
+                    }
+                }
+
+                Pump(now);
+                return;
+            }
+        }
+
+        if (_stage == TransferStage.Sending && _transfer is not null && ack.More.Length == 3)
+        {
+            WireReader m = ack.ReadMore();
+            byte transfer = m.U8();
+            ushort next = m.U16();
+            if (transfer == _transfer.Transfer)
+            {
+                _transfer.Acked(next);
+                if (_transfer.AllIn)
+                {
+                    _stage = TransferStage.Finishing;
+                    Pump(now);
+                }
+                else
+                {
+                    SendChunks(now);
+                }
+            }
+        }
+    }
+
+    private async Task OnStartAck(Ack ack, DateTimeOffset now)
+    {
+        StartStatus status = ack.More.Length > 0 ? (StartStatus)ack.More[0] : StartStatus.Send;
+        switch (status)
+        {
+            case StartStatus.Send:
+                _stage = TransferStage.Sending;
+                SendChunks(now);
+                break;
+            case StartStatus.Have:
+                await Kept();
+                break;
+            case StartStatus.Busy:
+                TransferOver(now, failed: false);
+                break;
+            default:
+                _log.LogWarning("controller {Thing}: a transfer of {Bytes} bytes is too big for it", ThingId, _transfer?.Bytes.Length);
+                if (_transfer?.Kind == TransferKind.Frame)
+                {
+                    FrameRefused(ScreenFrames.TooBig, now);
+                    TransferOver(now, failed: false);
+                    break;
+                }
+
+                _transferFailures = TransferTries;
+                TransferOver(now, failed: true);
+                break;
+        }
+    }
+
+    private async Task OnDoneAck(Ack ack, DateTimeOffset now)
+    {
+        DoneResult result = ack.More.Length > 0 ? (DoneResult)ack.More[0] : DoneResult.Kept;
+        if (result == DoneResult.Kept)
+        {
+            await Kept();
+            return;
+        }
+
+        _log.LogWarning("controller {Thing}: it did not keep the transfer ({Result})", ThingId, result);
+        if (result == DoneResult.Unusable && _transfer?.Kind == TransferKind.Frame)
+        {
+            FrameRefused(ScreenFrames.Unusable, now);
+            TransferOver(now, failed: false);
+            return;
+        }
+
+        if (result == DoneResult.Unusable)
+        {
+            _transferFailures = TransferTries;
+        }
+
+        TransferOver(now, failed: true);
+    }
+
+    /// <summary>The controller keeps what the transfer carried: the wiring it runs now, or the picture its display shows.</summary>
+    private async Task Kept()
+    {
+        if (_transfer?.Kind == TransferKind.Wiring)
+        {
+            await _parts.Wiring.Taken(Thing, _wiringSent);
+            _transferFailures = 0;
+        }
+        else if (_transfer?.Kind == TransferKind.Frame)
+        {
+            DateTimeOffset now = Now;
+            _parts.Frames.Shows(ThingId, _frameDevice, _frameCrc, now);
+            _parts.Live.Publish(new LiveEvent(LiveKind.Screen, Thing.OwnerId, ThingId, _frameDevice, LiveScreen.Shown, _frameCrc.ToString("x8"), now));
+            _frameFailures = 0;
+        }
+
+        _transfer = null;
+        _stage = TransferStage.None;
+    }
+
+    /// <summary>The display will not take the picture drawn last: none is sent to it until another is drawn.</summary>
+    private void FrameRefused(string problem, DateTimeOffset now)
+    {
+        _parts.Frames.Refused(ThingId, _frameDevice, problem, now);
+        _parts.Live.Publish(new LiveEvent(LiveKind.Screen, Thing.OwnerId, ThingId, _frameDevice, LiveScreen.Refused, problem, now));
+    }
+
+    private void TransferOver(DateTimeOffset now, bool failed)
+    {
+        if (failed && _transfer?.Kind == TransferKind.Frame)
+        {
+            _frameFailures = _frameFailedCrc == _frameCrc ? _frameFailures + 1 : 1;
+            _frameFailedCrc = _frameCrc;
+        }
+        else if (failed)
+        {
+            _transferFailures++;
+        }
+
+        _transfer = null;
+        _stage = TransferStage.None;
+        _transferAfter = now + TransferPause;
+    }
+
+    private void SendChunks(DateTimeOffset now)
+    {
+        if (_transfer is null)
+        {
+            return;
+        }
+
+        foreach (int index in _transfer.ToSend(now))
+        {
+            DataMessage data = _transfer.Data(index);
+            Send(PacketType.Data, Body(data.Write), _transfer.IsLast(index) ? PacketFlags.Last : PacketFlags.None);
+        }
+
+        if (_transfer.Failed)
+        {
+            _log.LogWarning("controller {Thing}: a transfer got no answer", ThingId);
+            // ERROR 7 leaves the session open: the controller waits, the server starts the transfer again.
+            SendError(ErrorCode.TransferFailed, "", bye: false);
+            TransferOver(now, failed: true);
+        }
+    }
+
+    private async Task OnTick(DateTimeOffset now)
+    {
+        if (now - LastHeard >= _gateway.Silence)
+        {
+            await End(LinkEnd.Silent);
+            return;
+        }
+
+        if (_outbox.Lost(now))
+        {
+            PacketType type = _outbox.Type!.Value;
+            _outbox.Clear();
+            if (type is PacketType.Start or PacketType.Done)
+            {
+                TransferOver(now, failed: true);
+            }
+        }
+        else if (_outbox.DueAgain(now))
+        {
+            SendMessage(now);
+        }
+
+        if (_stage == TransferStage.Sending)
+        {
+            SendChunks(now);
+        }
+
+        Pump(now);
+    }
+
+    /// <summary>The server's next message, when none waits for its ACK: a transfer's DONE, the wishes, the wiring's START, a picture's START.</summary>
+    private void Pump(DateTimeOffset now)
+    {
+        if (_outbox.Busy || _ended)
+        {
+            return;
+        }
+
+        if (_stage == TransferStage.Finishing && _transfer is not null)
+        {
+            _outbox.Put(PacketType.Done, Body(new DoneMessage(_transfer.Transfer).Write), _transfer);
+            SendMessage(now);
+            return;
+        }
+
+        if (_wishes.Count > 0 && _declaredKnown)
+        {
+            List<ValueEntry> entries = _wishes.Select(w => new ValueEntry(w.Key, w.Value)).ToList();
+            ValueList first = ValueList.Split(entries, MaxBody)[0];
+            _outbox.Put(PacketType.Set, Body(first.Write), first);
+            SendMessage(now);
+            return;
+        }
+
+        if (_stage == TransferStage.None && WiringWanted && now >= _transferAfter)
+        {
+            byte[] bytes = WiringBytes.Of(Thing.Wiring);
+            _wiringSent = Thing.WiringCrc;
+            _transferNumber = _transferNumber == byte.MaxValue ? (byte)1 : (byte)(_transferNumber + 1);
+            _transfer = new TransferSender(_transferNumber, TransferKind.Wiring, 0, bytes, Packets.ChunkFor(Mtu));
+            _stage = TransferStage.Starting;
+            _outbox.Put(PacketType.Start, Body(_transfer.Start().Write), _transfer);
+            SendMessage(now);
+            return;
+        }
+
+        if (_stage == TransferStage.None && WiringInStep && now >= _transferAfter && NextFrame() is { } next)
+        {
+            _frameDevice = next.Display.Device.Id;
+            _frameCrc = next.Drawn.Frame.Crc;
+            _transferNumber = _transferNumber == byte.MaxValue ? (byte)1 : (byte)(_transferNumber + 1);
+            _transfer = new TransferSender(_transferNumber, TransferKind.Frame, next.Display.Number, next.Drawn.Frame.Bytes, Packets.ChunkFor(Mtu));
+            _stage = TransferStage.Starting;
+            _outbox.Put(PacketType.Start, Body(_transfer.Start().Write), _transfer);
+            SendMessage(now);
+        }
+    }
+
+    /// <summary>The first display whose picture drawn last it does not show yet - unless it refused that picture, or it failed too often.</summary>
+    private (Display Display, DrawnScreen Drawn)? NextFrame()
+    {
+        foreach (Display d in Display.Of(_parts.Catalog, Thing.Wiring))
+        {
+            DrawnScreen? drawn = _parts.Frames.Drawn(ThingId, d.Device.Id);
+            if (drawn is null || drawn.Frame.Width != d.Width || drawn.Frame.Height != d.Height)
+            {
+                continue;
+            }
+
+            ShownScreen? shown = _parts.Frames.Shown(ThingId, d.Device.Id);
+            if (shown is not null && (shown.Crc == drawn.Frame.Crc || shown.Problem.Length > 0))
+            {
+                continue;
+            }
+
+            if (drawn.Frame.Crc == _frameFailedCrc && _frameFailures >= TransferTries)
+            {
+                continue;
+            }
+
+            return (d, drawn);
+        }
+
+        return null;
+    }
+
+    private async Task OnLive(LiveEvent e)
+    {
+        DateTimeOffset now = Now;
+        switch (e.Kind)
+        {
+            case LiveKind.Wish:
+                for (int i = 0; i < _declared.Count && i <= byte.MaxValue; i++)
+                {
+                    DeclaredValue d = _declared[i];
+                    if (d.Device == e.Driver && d.Name == e.Name && d.Writable && WireValue.FromInvariant(d.Kind, e.Value) is { } v)
+                    {
+                        _wishes[(byte)i] = v;
+                        break;
+                    }
+                }
+
+                Pump(now);
+                break;
+            case LiveKind.Wiring:
+                if (await _parts.Things.ById(ThingId) is { } fresh)
+                {
+                    Thing.Rewire(fresh.Wiring, fresh.WiringCrc);
+                    _transferFailures = 0;
+                    _transferAfter = now;
+                    Pump(now);
+                }
+
+                break;
+            case LiveKind.Screen:
+                // A new picture for one of its displays (the gateway passes only "drawn" on).
+                Pump(now);
+                break;
+            case LiveKind.Key:
+                SendError(ErrorCode.WrongKey, "new key", bye: true);
+                await End(LinkEnd.KeyChanged);
+                break;
+            case LiveKind.Removed:
+                SendError(ErrorCode.UnknownController, "removed", bye: true);
+                await End(null);
+                break;
+        }
+    }
+
+    /// <summary>The session is over: out of the table, and its link ended with the reason (none: it was ended elsewhere, or is gone).</summary>
+    private async Task End(string? reason)
+    {
+        if (_ended)
+        {
+            return;
+        }
+
+        _ended = true;
+        // A new HELLO may have taken the controller already: then its link was ended there, and this session goes quietly.
+        bool current = ReferenceEquals(_gateway.Table.ByThing(ThingId), this);
+        _gateway.Table.Remove(this);
+        if (reason is not null && current)
+        {
+            await _parts.Gone.Handle(Thing, Link, reason);
+        }
+    }
+
+    private void SendMessage(DateTimeOffset now)
+    {
+        PacketFlags flags = _outbox.Flags | (_outbox.Sends > 0 ? PacketFlags.Retry : PacketFlags.None);
+        uint seq = Send(_outbox.Type!.Value, _outbox.Body, flags);
+        _outbox.Sent(seq, now);
+    }
+
+    private void SendAck(Ack ack) => Send(PacketType.Ack, Body(ack.Write));
+
+    /// <summary>An ERROR inside the session (sealed); with BYE when the server ends the session with it.</summary>
+    private void SendError(ErrorCode code, string text, bool bye) =>
+        Send(PacketType.Error, Body(new ErrorMessage(code, text).Write), bye ? PacketFlags.Bye : PacketFlags.None);
+
+    private uint Send(PacketType type, byte[] body, PacketFlags flags = PacketFlags.None)
+    {
+        uint seq = ++_seq;
+        _gateway.SendTo(Path, _seal.Seal(type, Number, seq, flags, ReadOnlySpan<byte>.Empty, body));
+        return seq;
+    }
+
+    private static byte[] Body(Action<WireWriter> write)
+    {
+        WireWriter w = new WireWriter();
+        write(w);
+        return w.ToArray();
+    }
+}

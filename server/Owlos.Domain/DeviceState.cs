@@ -1,0 +1,23 @@
+namespace Owlos.Domain;
+
+/// <summary>
+/// The words of a device's "state" value (docs/PROTOCOL.md 5): how the
+/// controller's driver of that device is doing. Every device of a wiring has one.
+/// </summary>
+public static class DeviceState
+{
+    public const string Ok = "ok";
+    public const string Starting = "starting";
+    public const string NoAnswer = "no_answer";
+    public const string BadPins = "bad_pins";
+    public const string UnknownDriver = "unknown_driver";
+
+    /// <summary>What is wrong, for a person; null when nothing is (ok, starting, or a word this server does not know yet).</summary>
+    public static string? Problem(string state) => state switch
+    {
+        NoAnswer => "it does not answer: check its wires and its power",
+        BadPins => "its pins do not suit it",
+        UnknownDriver => "this firmware has no such driver: update the firmware",
+        _ => null,
+    };
+}

@@ -1,0 +1,19 @@
+# The OWLOS firmware's settings, the same for every chip. BUILD.BAT keeps each chip's sdkconfig in its own
+# build folder; a line here changes them all at the next build.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# A task that stops answering restarts the board: never a board that hangs on a wall.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_FREERTOS_HZ=1000
+
+# A transfer's window is 8 datagrams of up to 1400 bytes: room for it, and for a PING's answer beside it.
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
+
+# No Bluetooth: its memory is the frames' and the devices'.
+CONFIG_BT_ENABLED=n
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

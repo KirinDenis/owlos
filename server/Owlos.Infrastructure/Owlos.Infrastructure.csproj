@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The outside world for the use cases: PostgreSQL through Entity Framework
+       Core (Npgsql's provider) with EF migrations, password hashing, TOTP, the
+       clock, the mail (README.md 1). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>Owlos.Infrastructure</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.4" />
+    <!-- EF itself at the version of the tools below: the provider alone would bring an older 9.0.x
+         to the server, and two versions of EF in one program is a build warning (an error here). -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="9.0.22" />
+    <!-- For `dotnet ef migrations add` only (OwlosDbDesignFactory.cs); never shipped with the server. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.22">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Owlos.Application\Owlos.Application.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The drivers and the chips (docs/ARCHITECTURE.md 3), copied beside the server: CatalogFiles reads them there. -->
+    <None Include="..\..\catalog\*.json" Link="catalog\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

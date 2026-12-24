@@ -1,0 +1,134 @@
+{
+  "about": "The chips OWLOS runs on, and the partner boards' chips: their GPIOs, which can do what, which are taken, and the catch of each (docs/ARCHITECTURE.md 3). Pins are lists like \"0-19, 21\". The server checks every wiring against this; the panel builds its pin pickers from it.",
+  "chips": [
+    {
+      "id": "esp32",
+      "title": "ESP32",
+      "gpio": "0-19, 21-23, 25-27, 32-39",
+      "inputOnly": "34-39",
+      "analog": "32-39",
+      "reserved": [
+        { "pins": "6-11", "why": "wired to the flash inside the module" }
+      ],
+      "notes": [
+        { "pins": "0", "note": "a strapping pin: low at reset starts the boot loader (the BOOT button)" },
+        { "pins": "2", "note": "a strapping pin: must be low or open at reset; often the board's LED" },
+        { "pins": "5, 15", "note": "a strapping pin: its level at reset sets the boot's timing and its log" },
+        { "pins": "12", "note": "a strapping pin: high at reset sets the flash to 1.8 V, and the board may not start" },
+        { "pins": "1, 3", "note": "the USB console's serial line (TX, RX)" },
+        { "pins": "34-39", "note": "input only, with no pull-up or pull-down of its own" }
+      ]
+    },
+    {
+      "id": "esp32s2",
+      "title": "ESP32-S2",
+      "gpio": "0-21, 26-46",
+      "inputOnly": "46",
+      "analog": "1-10",
+      "reserved": [
+        { "pins": "26-32", "why": "wired to the flash and the PSRAM inside the module" }
+      ],
+      "notes": [
+        { "pins": "0", "note": "a strapping pin: low at reset starts the boot loader (the BOOT button)" },
+        { "pins": "45", "note": "a strapping pin: sets the flash voltage at reset" },
+        { "pins": "46", "note": "a strapping pin: sets the boot mode at reset" },
+        { "pins": "19, 20", "note": "the native USB port (D-, D+): using them ends the USB console" },
+        { "pins": "43, 44", "note": "the serial console (TX, RX)" }
+      ]
+    },
+    {
+      "id": "esp32s3",
+      "title": "ESP32-S3",
+      "gpio": "0-21, 26-48",
+      "analog": "1-10",
+      "reserved": [
+        { "pins": "26-32", "why": "wired to the flash and the PSRAM inside the module" }
+      ],
+      "notes": [
+        { "pins": "0", "note": "a strapping pin: low at reset starts the boot loader (the BOOT button)" },
+        { "pins": "3", "note": "a strapping pin: chooses the JTAG at reset" },
+        { "pins": "45", "note": "a strapping pin: sets the flash voltage at reset" },
+        { "pins": "46", "note": "a strapping pin: sets the boot mode and the boot log at reset" },
+        { "pins": "33-37", "note": "taken by the PSRAM on modules with octal PSRAM (N8R8, N16R8)" },
+        { "pins": "19, 20", "note": "the native USB port (D-, D+): using them ends the USB console" },
+        { "pins": "43, 44", "note": "the serial console (TX, RX)" }
+      ]
+    },
+    {
+      "id": "esp32c3",
+      "title": "ESP32-C3",
+      "gpio": "0-21",
+      "analog": "0-4",
+      "reserved": [
+        { "pins": "11", "why": "powers the flash (an eFuse can free it)" },
+        { "pins": "12-17", "why": "wired to the flash" }
+      ],
+      "notes": [
+        { "pins": "2", "note": "a strapping pin: must be high at reset" },
+        { "pins": "8", "note": "a strapping pin: must be high at reset to boot from the USB; often the board's LED" },
+        { "pins": "9", "note": "a strapping pin: low at reset starts the boot loader (the BOOT button)" },
+        { "pins": "18, 19", "note": "the native USB port (D-, D+): using them ends the USB console" },
+        { "pins": "20, 21", "note": "the serial console (RX, TX)" }
+      ]
+    },
+    {
+      "id": "esp32c6",
+      "title": "ESP32-C6",
+      "gpio": "0-30",
+      "analog": "0-6",
+      "reserved": [
+        { "pins": "24-30", "why": "wired to the flash" }
+      ],
+      "notes": [
+        { "pins": "4, 5", "note": "a strapping pin: chooses the JTAG at reset" },
+        { "pins": "8", "note": "a strapping pin: must be high at reset to boot from the USB; often the board's LED" },
+        { "pins": "9", "note": "a strapping pin: low at reset starts the boot loader (the BOOT button)" },
+        { "pins": "15", "note": "a strapping pin: sets the boot log at reset" },
+        { "pins": "12, 13", "note": "the native USB port (D-, D+): using them ends the USB console" },
+        { "pins": "16, 17", "note": "the serial console (TX, RX)" }
+      ]
+    },
+    {
+      "id": "atmega328p",
+      "title": "ATmega328P (Arduino Uno, Nano)",
+      "partner": true,
+      "gpio": "0-21",
+      "analog": "14-21",
+      "analogOnly": "20-21",
+      "pwm": "3, 5, 6, 9, 10, 11",
+      "i2c": { "sda": 18, "scl": 19 },
+      "names": { "0": "D0", "1": "D1", "2": "D2", "3": "D3", "4": "D4", "5": "D5", "6": "D6", "7": "D7", "8": "D8", "9": "D9",
+                 "10": "D10", "11": "D11", "12": "D12", "13": "D13", "14": "A0", "15": "A1", "16": "A2", "17": "A3",
+                 "18": "A4", "19": "A5", "20": "A6", "21": "A7" },
+      "reserved": [
+        { "pins": "0-1", "why": "the serial line to the controller (unplug it to upload a sketch)" }
+      ],
+      "notes": [
+        { "pins": "13", "note": "the board's LED" },
+        { "pins": "18, 19", "note": "the I2C pins (SDA, SCL)" },
+        { "pins": "10-13", "note": "the SPI pins" },
+        { "pins": "20, 21", "note": "analog input only, on the Nano" }
+      ]
+    },
+    {
+      "id": "atmega2560",
+      "title": "ATmega2560 (Arduino Mega)",
+      "partner": true,
+      "gpio": "0-69",
+      "analog": "54-69",
+      "pwm": "2-13, 44-46",
+      "i2c": { "sda": 20, "scl": 21 },
+      "names": { "54": "A0", "55": "A1", "56": "A2", "57": "A3", "58": "A4", "59": "A5", "60": "A6", "61": "A7",
+                 "62": "A8", "63": "A9", "64": "A10", "65": "A11", "66": "A12", "67": "A13", "68": "A14", "69": "A15" },
+      "reserved": [
+        { "pins": "18-19", "why": "Serial1: the line to the controller" }
+      ],
+      "notes": [
+        { "pins": "0, 1", "note": "the USB serial line (uploading a sketch)" },
+        { "pins": "13", "note": "the board's LED" },
+        { "pins": "20, 21", "note": "the I2C pins (SDA, SCL)" },
+        { "pins": "50-53", "note": "the SPI pins" }
+      ]
+    }
+  ]
+}

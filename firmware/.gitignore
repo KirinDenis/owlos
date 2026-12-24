@@ -1,0 +1,6 @@
+# BUILD.BAT's build folders, each with its own sdkconfig; the PC board's (pc/BUILD.BAT).
+/build/
+/build_*/
+/sdkconfig
+/sdkconfig.old
+/pc/build/

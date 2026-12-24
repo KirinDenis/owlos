@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Use cases and ports (interfaces) (README.md 1). No HTTP, no SQL: from the
+       framework only its standard Options, Logging and DI abstractions. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>Owlos.Application</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Owlos.Domain\Owlos.Domain.csproj" />
+    <ProjectReference Include="..\Owlos.Protocol\Owlos.Protocol.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,1754 @@
+/* The OWLOS panel, over Bootstrap 5.3 (lib/bootstrap).
+
+   Proportions are the golden section (phi = 1.618):
+   - type on a ladder of half-phi steps (x1.272) from 16 px: 12.6, 16, 20.4, 25.9, 32.9, 41.9, 53.3;
+   - spaces on phi steps: 6, 10, 16, 26, 42 px;
+   - the sidebar 233 px and a value tile 233 x 144 (Fibonacci numbers: their ratio is phi);
+   - a controller's page: what one works with 0.618, its state 0.382 (.owl-phi).
+
+   One colour, one meaning (docs/ARCHITECTURE.md 7): green online, grey offline,
+   amber stale or waiting, red a fault; never the colour alone - a word or a
+   shape goes with it. The one data colour is the sparkline's blue (checked for
+   both themes' cards with the dataviz validator: band, chroma, 3:1). */
+
+:root,
+[data-bs-theme="light"] {
+  --owl-t-1: 0.786rem;
+  --owl-t0: 1rem;
+  --owl-t1: 1.272rem;
+  --owl-t2: 1.618rem;
+  --owl-t3: 2.058rem;
+  --owl-t4: 2.618rem;
+  --owl-t5: 3.33rem;
+  --owl-s1: 0.382rem;
+  --owl-s2: 0.618rem;
+  --owl-s3: 1rem;
+  --owl-s4: 1.618rem;
+  --owl-s5: 2.618rem;
+  --owl-side: 233px;
+
+  --owl-series: #257de0;
+  --owl-series-wash: rgba(37, 125, 224, 0.1);
+  --owl-grid: #e7e7e7;
+  --owl-online: #198754;
+  --owl-track: #e9ecef;
+  --owl-fault: #dc3545;
+  --owl-stale: #e8a400;
+  --owl-restart: #6c757d;
+  --owl-surface: #ffffff;
+  --owl-flash: rgba(37, 125, 224, 0.14);
+}
+
+[data-bs-theme="dark"] {
+  --owl-series: #338ced;
+  --owl-series-wash: rgba(51, 140, 237, 0.12);
+  --owl-grid: #343a40;
+  --owl-online: #0aac23;
+  --owl-track: #343a40;
+  --owl-fault: #dc3c3d;
+  --owl-stale: #fbb315;
+  --owl-restart: #adb5bd;
+  --owl-surface: #212529;
+  --owl-flash: rgba(51, 140, 237, 0.2);
+}
+
+/* -- the shell: a sidebar and the page ------------------------------------ */
+
+.owl-skip {
+  position: absolute;
+  left: var(--owl-s3);
+  top: -4rem;
+  z-index: 1080;
+}
+
+.owl-skip:focus {
+  top: var(--owl-s3);
+}
+
+.owl-shell {
+  min-height: 100vh;
+}
+
+/* the sidebar: Bootstrap's offcanvas on a narrow screen, a column on a wide one; its colour on
+   the inner box, since a wide offcanvas is made transparent by Bootstrap itself */
+.owl-side {
+  --bs-offcanvas-width: var(--owl-side);
+}
+
+.owl-side-in {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 100%;
+  background: var(--bs-tertiary-bg);
+  border-right: 1px solid var(--bs-border-color);
+}
+
+@media (min-width: 992px) {
+  .owl-shell {
+    display: grid;
+    grid-template-columns: var(--owl-side) 1fr;
+  }
+
+  /* a grid column is as wide as its widest content unless told: a wide table scrolls in its own box instead */
+  .owl-shell > * {
+    min-width: 0;
+  }
+
+  .owl-side {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+
+  .owl-side .offcanvas-body {
+    height: 100%;
+  }
+}
+
+.owl-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--owl-s2);
+  padding: var(--owl-s3) var(--owl-s3) var(--owl-s4);
+  font-size: var(--owl-t1);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--bs-body-color);
+  text-decoration: none;
+}
+
+.owl-brand svg {
+  width: 2.058rem;
+  height: 2.058rem;
+}
+
+.owl-nav .nav-link {
+  display: flex;
+  align-items: center;
+  gap: var(--owl-s2);
+  padding: var(--owl-s2) var(--owl-s3);
+  margin: 0 var(--owl-s2) 2px;
+  border-radius: var(--bs-border-radius);
+  color: var(--bs-secondary-color);
+}
+
+.owl-nav .nav-link:hover {
+  background: var(--bs-secondary-bg);
+  color: var(--bs-body-color);
+}
+
+.owl-nav .nav-link.active {
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+  font-weight: 600;
+}
+
+.owl-nav .nav-link svg {
+  width: 1.272rem;
+  height: 1.272rem;
+  flex: none;
+}
+
+/* a long name ends in an ellipsis, not under the bar's edge */
+.owl-nav .nav-link > span {
+  min-width: 0;
+}
+
+/* a heading of the bar: the person's dashboards under it */
+.owl-nav-head {
+  padding: var(--owl-s3) var(--owl-s3) var(--owl-s1);
+  margin: 0 var(--owl-s2);
+  font-size: var(--owl-t-1);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--bs-secondary-color);
+}
+
+.owl-nav .owl-nav-add {
+  width: calc(100% - 2 * var(--owl-s2));
+  text-align: left;
+}
+
+/* the person's own page at the foot of the bar */
+.owl-nav {
+  flex: 1 1 auto;
+}
+
+.owl-nav .owl-nav-end {
+  margin-top: auto;
+  padding: var(--owl-s3) 0;
+}
+
+.owl-top {
+  display: flex;
+  align-items: center;
+  gap: var(--owl-s3);
+  padding: var(--owl-s2) var(--owl-s4);
+  border-bottom: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  position: sticky;
+  top: 0;
+  z-index: 1020;
+}
+
+.owl-top h1 {
+  font-size: var(--owl-t1);
+  margin: 0;
+  font-weight: 600;
+}
+
+.owl-main {
+  padding: var(--owl-s4);
+  max-width: 1600px;
+}
+
+@media (max-width: 575.98px) {
+  .owl-main {
+    padding: var(--owl-s3);
+  }
+
+  .owl-top {
+    padding: var(--owl-s2) var(--owl-s3);
+  }
+}
+
+/* the page's link to the live events */
+.owl-live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--owl-s1);
+  font-size: var(--owl-t-1);
+  color: var(--bs-secondary-color);
+}
+
+/* -- states: a dot (its shape says it too) and a word ---------------------- */
+
+.owl-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--owl-s2);
+  white-space: nowrap;
+}
+
+.owl-dot {
+  width: 0.618rem;
+  height: 0.618rem;
+  border-radius: 50%;
+  flex: none;
+  display: inline-block;
+}
+
+.owl-dot.is-online {
+  background: var(--owl-online);
+}
+
+/* offline: a hollow ring */
+.owl-dot.is-offline {
+  border: 2px solid var(--bs-secondary-color);
+}
+
+/* never connected: a dashed ring */
+.owl-dot.is-never {
+  border: 2px dashed var(--bs-secondary-color);
+}
+
+/* a fault: a red square, not a round dot */
+.owl-dot.is-fault {
+  background: var(--owl-fault);
+  border-radius: 2px;
+}
+
+.owl-dot.is-stale {
+  background: var(--owl-stale);
+}
+
+.owl-dot.is-live {
+  background: var(--owl-online);
+}
+
+/* a short, meaningful cue: a value or an event that has just come */
+@media (prefers-reduced-motion: no-preference) {
+  .owl-dot.is-live.is-beat {
+    animation: owl-beat 0.9s ease-out;
+  }
+
+  .owl-flash {
+    animation: owl-flash 1.2s ease-out;
+  }
+}
+
+@keyframes owl-beat {
+  0% {
+    box-shadow: 0 0 0 0 var(--owl-online);
+  }
+
+  100% {
+    box-shadow: 0 0 0 0.5rem transparent;
+  }
+}
+
+@keyframes owl-flash {
+  0% {
+    background-color: var(--owl-flash);
+  }
+
+  100% {
+    background-color: transparent;
+  }
+}
+
+.owl-muted {
+  color: var(--bs-secondary-color);
+}
+
+.owl-small {
+  font-size: var(--owl-t-1);
+}
+
+.owl-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* -- the first screen: is everything working? ------------------------------ */
+
+.owl-hero {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--owl-s3) var(--owl-s5);
+  margin-bottom: var(--owl-s5);
+}
+
+.owl-hero-figure {
+  font-size: var(--owl-t5);
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.owl-hero-figure small {
+  font-size: var(--owl-t2);
+  font-weight: 400;
+  color: var(--bs-secondary-color);
+}
+
+.owl-hero-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--owl-s1);
+}
+
+.owl-hero-notes li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--owl-s2);
+}
+
+.owl-hero-notes .owl-dot {
+  transform: translateY(-0.05rem);
+}
+
+.owl-list td,
+.owl-list th {
+  padding: var(--owl-s2);
+  vertical-align: middle;
+}
+
+.owl-list tbody tr {
+  cursor: pointer;
+}
+
+.owl-list .owl-name-cell {
+  min-width: 11.09rem;
+}
+
+/* a phone: each controller a short card - its name and numbers, its state and
+   signal, its day as a strip the full width; the header row is not needed */
+@media (max-width: 767.98px) {
+  .owl-list thead {
+    display: none;
+  }
+
+  .owl-list,
+  .owl-list tbody {
+    display: block;
+  }
+
+  .owl-list tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "name now"
+      "state signal"
+      "strip strip";
+    gap: var(--owl-s1) var(--owl-s2);
+    padding: var(--owl-s2) 0;
+    border-bottom: 1px solid var(--bs-border-color);
+  }
+
+  .owl-list td {
+    display: block;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+
+  .owl-list .owl-name-cell {
+    grid-area: name;
+    min-width: 0;
+  }
+
+  .owl-list td:first-child {
+    grid-area: state;
+  }
+
+  .owl-list .owl-now-cell {
+    grid-area: now;
+    text-align: right;
+  }
+
+  .owl-list .owl-now-cell .owl-now {
+    justify-content: flex-end;
+  }
+
+  .owl-list .owl-signal-cell {
+    grid-area: signal;
+    text-align: right;
+  }
+
+  .owl-list .owl-strip-cell {
+    grid-area: strip;
+    min-width: 0;
+    width: auto;
+  }
+}
+
+.owl-list .owl-name {
+  font-weight: 600;
+  font-size: var(--owl-t0);
+  text-decoration: none;
+}
+
+.owl-list .owl-name:hover,
+.owl-list .owl-name:focus-visible {
+  text-decoration: underline;
+}
+
+.owl-now {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--owl-s3);
+  font-size: var(--owl-t1);
+}
+
+.owl-now .owl-unit {
+  font-size: var(--owl-t-1);
+  color: var(--bs-secondary-color);
+  margin-left: 0.15em;
+}
+
+.owl-strip-cell {
+  width: 30%;
+  min-width: 12rem;
+}
+
+/* a strip of times online: the track, green spans, a tick at each restart */
+.owl-strip {
+  position: relative;
+  height: 26px;
+}
+
+.owl-strip.has-days {
+  height: 42px;
+}
+
+.owl-strip > span {
+  position: absolute;
+}
+
+.owl-strip .owl-track,
+.owl-strip .owl-on {
+  top: 8px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.owl-strip .owl-track {
+  left: 0;
+  right: 0;
+  background: var(--owl-track);
+}
+
+.owl-strip .owl-on {
+  background: var(--owl-online);
+}
+
+.owl-strip .owl-mark {
+  top: 3px;
+  width: 3px;
+  height: 20px;
+  margin-left: -1px;
+  border-radius: 1px;
+  box-shadow: 0 0 0 1px var(--owl-surface);
+}
+
+.owl-strip .owl-mark.is-restart {
+  background: var(--owl-restart);
+}
+
+.owl-strip .owl-mark.is-fault {
+  background: var(--owl-fault);
+}
+
+.owl-strip .owl-day {
+  top: 4px;
+  height: 18px;
+  width: 1px;
+  background: var(--bs-secondary-color);
+  opacity: 0.45;
+}
+
+.owl-strip .owl-day-word {
+  top: 24px;
+  font-size: var(--owl-t-1);
+  color: var(--bs-secondary-color);
+  padding-left: 3px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* the one tooltip of the graphs: the value leads, the time follows */
+.owl-tip {
+  position: fixed;
+  z-index: 1090;
+  pointer-events: none;
+  padding: var(--owl-s1) var(--owl-s2);
+  border-radius: var(--bs-border-radius);
+  background: var(--bs-body-bg);
+  border: 1px solid var(--bs-border-color);
+  box-shadow: var(--bs-box-shadow-sm);
+  font-size: var(--owl-t-1);
+  line-height: 1.35;
+  color: var(--bs-secondary-color);
+  white-space: nowrap;
+}
+
+.owl-tip strong {
+  display: block;
+  font-size: var(--owl-t0);
+  color: var(--bs-body-color);
+}
+
+.owl-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0 var(--owl-s3);
+  font-size: var(--owl-t-1);
+  color: var(--bs-secondary-color);
+  font-weight: 400;
+}
+
+.owl-key {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 0.3em;
+}
+
+.owl-key.is-on {
+  width: 1rem;
+  height: 0.5rem;
+  border-radius: 2px;
+  background: var(--owl-online);
+}
+
+.owl-key.is-off {
+  width: 1rem;
+  height: 0.5rem;
+  border-radius: 2px;
+  background: var(--owl-track);
+}
+
+.owl-key.is-restart {
+  width: 3px;
+  height: 0.9rem;
+  background: var(--owl-restart);
+}
+
+.owl-key.is-fault {
+  width: 3px;
+  height: 0.9rem;
+  background: var(--owl-fault);
+}
+
+/* signal bars */
+.owl-bars {
+  width: 1.272rem;
+  height: 1rem;
+  vertical-align: -0.15rem;
+}
+
+.owl-bars rect {
+  fill: var(--owl-track);
+}
+
+.owl-bars rect.is-lit {
+  fill: var(--bs-body-color);
+}
+
+/* -- a controller's page ---------------------------------------------------- */
+
+@media (min-width: 1200px) {
+  .owl-phi {
+    display: grid;
+    grid-template-columns: 1.618fr 1fr;
+    gap: var(--owl-s4);
+    align-items: start;
+  }
+
+  .owl-phi > * {
+    min-width: 0;
+  }
+}
+
+.owl-phi > * + * {
+  margin-top: var(--owl-s4);
+}
+
+@media (min-width: 1200px) {
+  .owl-phi > * + * {
+    margin-top: 0;
+  }
+}
+
+/* a column of cards: a gap between them, none for an empty place (the "Connect it" card of a connected one) */
+.owl-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--owl-s4);
+}
+
+.owl-stack > :empty {
+  display: none;
+}
+
+.owl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--owl-s2) var(--owl-s4);
+  margin-bottom: var(--owl-s4);
+}
+
+.owl-head h2 {
+  font-size: var(--owl-t3);
+  margin: 0;
+  font-weight: 600;
+}
+
+.owl-head .owl-head-state {
+  font-size: var(--owl-t2);
+}
+
+.owl-card {
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--bs-border-radius-lg);
+  background: var(--bs-body-bg);
+}
+
+.owl-card > header {
+  display: flex;
+  align-items: center;
+  gap: var(--owl-s2) var(--owl-s3);
+  flex-wrap: wrap;
+  padding: var(--owl-s3) var(--owl-s4) 0;
+}
+
+.owl-card > header h2,
+.owl-card > header h3 {
+  font-size: var(--owl-t1);
+  font-weight: 600;
+  margin: 0;
+}
+
+.owl-card > .owl-body {
+  padding: var(--owl-s3) var(--owl-s4) var(--owl-s4);
+}
+
+/* a form in a card stays a readable width on a wide screen */
+.owl-card form {
+  max-width: 38rem;
+}
+
+/* a phone: the cards keep their width for the tiles */
+@media (max-width: 575.98px) {
+  .owl-card > header {
+    padding: var(--owl-s2) var(--owl-s3) 0;
+  }
+
+  .owl-card > .owl-body {
+    padding: var(--owl-s2) var(--owl-s3) var(--owl-s3);
+  }
+}
+
+.owl-device + .owl-device {
+  margin-top: var(--owl-s4);
+  padding-top: var(--owl-s3);
+  border-top: 1px solid var(--bs-border-color-translucent);
+}
+
+.owl-device-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--owl-s1) var(--owl-s2);
+  margin-bottom: var(--owl-s2);
+}
+
+.owl-device-head strong {
+  font-size: var(--owl-t0);
+}
+
+.owl-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(233px, 1fr));
+  gap: var(--owl-s2);
+}
+
+.owl-tile {
+  min-height: 144px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--owl-s2) var(--owl-s3);
+  border-radius: var(--bs-border-radius);
+  background: var(--bs-tertiary-bg);
+}
+
+.owl-tile-label {
+  font-size: var(--owl-t-1);
+  color: var(--bs-secondary-color);
+  display: flex;
+  justify-content: space-between;
+  gap: var(--owl-s2);
+}
+
+.owl-tile-value {
+  font-size: var(--owl-t3);
+  line-height: 1.15;
+  font-weight: 600;
+  margin-top: var(--owl-s1);
+  border-radius: var(--bs-border-radius-sm);
+}
+
+.owl-tile-value .owl-unit {
+  font-size: var(--owl-t1);
+  font-weight: 400;
+  color: var(--bs-secondary-color);
+  margin-left: 0.15em;
+}
+
+.owl-tile-word {
+  font-size: var(--owl-t2);
+  line-height: 1.2;
+  font-weight: 600;
+  margin-top: var(--owl-s1);
+}
+
+.owl-tile-foot {
+  margin-top: auto;
+  padding-top: var(--owl-s1);
+  font-size: var(--owl-t-1);
+  color: var(--bs-secondary-color);
+}
+
+.owl-tile .form-switch .form-check-input {
+  width: 2.618rem;
+  height: 1.618rem;
+}
+
+.owl-tile .form-switch {
+  padding-left: 3.2rem;
+  margin-top: var(--owl-s2);
+  min-height: 1.618rem;
+}
+
+.owl-tile .form-switch .form-check-input {
+  margin-left: -3.2rem;
+}
+
+.owl-tile .form-switch .form-check-label {
+  font-size: var(--owl-t1);
+  font-weight: 600;
+  padding-top: 0.1rem;
+}
+
+/* a sparkline: the day's line and its wash, a dot at the value now */
+.owl-spark {
+  position: relative;
+  height: 42px;
+  margin-top: var(--owl-s1);
+}
+
+.owl-spark.is-empty {
+  border-bottom: 1px dashed var(--bs-border-color);
+  height: 1px;
+  margin: 26px 0 15px;
+}
+
+.owl-spark svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.owl-spark .owl-line {
+  fill: none;
+  stroke: var(--owl-series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.owl-spark .owl-wash {
+  fill: var(--owl-series-wash);
+}
+
+.owl-spark .owl-end {
+  position: absolute;
+  right: -5px;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--owl-series);
+  box-shadow: 0 0 0 2px var(--bs-tertiary-bg);
+}
+
+.owl-spark .owl-hair {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--bs-secondary-color);
+}
+
+/* a bool's day: a step darker the longer it was on */
+.owl-steps {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 16px;
+  height: 10px;
+  background: var(--owl-track);
+  border-radius: 2px;
+}
+
+.owl-steps span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.owl-steps span.is-on {
+  background: var(--owl-series);
+  border-radius: 2px;
+}
+
+.owl-wait {
+  color: var(--bs-warning-text-emphasis);
+}
+
+/* the facts of a card: a term and its value on one line */
+.owl-facts {
+  display: grid;
+  grid-template-columns: minmax(7rem, 0.382fr) 0.618fr;
+  gap: var(--owl-s1) var(--owl-s3);
+  margin: 0;
+}
+
+.owl-facts dt {
+  font-weight: 400;
+  color: var(--bs-secondary-color);
+}
+
+.owl-facts dd {
+  margin: 0;
+}
+
+.owl-week {
+  display: block;
+  width: 100%;
+  height: 42px;
+  overflow: visible;
+}
+
+.owl-links {
+  font-size: var(--owl-t-1);
+}
+
+.owl-links td,
+.owl-links th {
+  padding: var(--owl-s1) var(--owl-s2);
+}
+
+/* -- the wiring: the chip's own pins --------------------------------------- */
+
+.owl-pins {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(5.8rem, 1fr));
+  gap: 4px;
+}
+
+.owl-pin {
+  font-size: var(--owl-t-1);
+  border-radius: var(--bs-border-radius-sm);
+  padding: 4px 6px;
+  border: 1px solid var(--bs-border-color);
+  background: var(--bs-body-bg);
+  line-height: 1.25;
+  min-height: 2.9rem;
+  text-align: left;
+  color: var(--bs-body-color);
+}
+
+.owl-pin b {
+  display: block;
+  font-weight: 600;
+}
+
+.owl-pin.is-taken {
+  background: var(--bs-primary-bg-subtle);
+  border-color: var(--bs-primary-border-subtle);
+}
+
+.owl-pin.is-reserved {
+  background: repeating-linear-gradient(135deg, var(--bs-tertiary-bg), var(--bs-tertiary-bg) 4px, transparent 4px, transparent 8px);
+  color: var(--bs-secondary-color);
+}
+
+.owl-pin.is-noted:not(.is-taken) {
+  border-style: dashed;
+}
+
+.owl-pin.is-hot {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 1px;
+}
+
+.owl-problems li + li {
+  margin-top: var(--owl-s1);
+}
+
+/* the setup line, shown once */
+.owl-secret {
+  font-family: var(--bs-font-monospace);
+  font-size: var(--owl-t-1);
+  word-break: break-all;
+  user-select: all;
+}
+
+/* an empty page says what to do next */
+.owl-empty {
+  max-width: 38rem;
+  padding: var(--owl-s5) var(--owl-s4);
+  margin: var(--owl-s4) auto;
+  text-align: center;
+}
+
+.owl-empty svg {
+  width: 4.236rem;
+  height: 4.236rem;
+  color: var(--bs-secondary-color);
+  margin-bottom: var(--owl-s3);
+}
+
+/* a last known value (the controller is offline): in the quieter ink, still readable (WCAG 1.4.3) */
+.owl-stale,
+.owl-stale .owl-tile-value,
+.owl-stale .owl-tile-word {
+  color: var(--bs-secondary-color);
+}
+
+/* an icon in a button: the button stays 32 px at least, above the 24 px of WCAG 2.5.8 */
+.btn > svg {
+  width: 1.125rem;
+  height: 1.125rem;
+  vertical-align: -0.2rem;
+}
+
+.owl-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0.25rem;
+}
+
+.owl-icon-btn > svg {
+  vertical-align: 0;
+}
+
+/* the state of a controller, at the head of its page */
+.owl-head-state {
+  margin: 0;
+  font-size: var(--owl-t2);
+  font-weight: 600;
+}
+
+.owl-head-state .owl-dot {
+  width: 0.786rem;
+  height: 0.786rem;
+}
+
+.owl-sign {
+  max-width: 26rem;
+  margin: 8vh auto var(--owl-s5);
+}
+
+.owl-sign .owl-brand {
+  justify-content: center;
+  padding-bottom: var(--owl-s3);
+}
+
+/* -- a graph with its axes: the value's page and a dashboard's graph ----------- */
+
+.owl-chart {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 100%;
+  min-height: 96px;
+  padding-top: 0.5em;
+  font-size: var(--owl-t-1);
+  line-height: 1;
+  color: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.owl-chart.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--owl-s3);
+  border: 1px dashed var(--bs-border-color);
+  border-radius: var(--bs-border-radius);
+  text-align: center;
+}
+
+.owl-chart-y {
+  position: relative;
+  margin-right: var(--owl-s2);
+}
+
+.owl-chart-y span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+
+.owl-chart-plot {
+  position: relative;
+}
+
+.owl-chart-plot svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.owl-chart .owl-grid-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px solid var(--owl-grid);
+}
+
+.owl-chart .owl-grid-line.is-base {
+  border-top-color: var(--bs-border-color);
+}
+
+.owl-chart .owl-grid-tick {
+  position: absolute;
+  bottom: -5px;
+  height: 5px;
+  border-left: 1px solid var(--bs-border-color);
+}
+
+.owl-chart-x {
+  position: relative;
+  height: 1.7em;
+}
+
+.owl-chart-x span {
+  position: absolute;
+  top: 0.6em;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+/* the lowest to the highest of each step behind, the averages in front */
+.owl-chart .owl-band {
+  fill: var(--owl-series-wash);
+}
+
+.owl-chart .owl-line {
+  fill: none;
+  stroke: var(--owl-series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.owl-chart .owl-columns {
+  fill: var(--owl-series);
+}
+
+.owl-chart .owl-hair {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--bs-secondary-color);
+  pointer-events: none;
+}
+
+.owl-chart .owl-hover-dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: var(--owl-series);
+  box-shadow: 0 0 0 2px var(--bs-body-bg);
+  pointer-events: none;
+}
+
+.owl-chart-empty {
+  max-width: 24rem;
+}
+
+/* -- a value's own page ---------------------------------------------------------- */
+
+.owl-value-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--owl-s2) var(--owl-s4);
+  margin-bottom: var(--owl-s4);
+}
+
+.owl-value-big {
+  font-size: var(--owl-t5);
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.owl-value-big .owl-unit {
+  font-size: var(--owl-t2);
+  font-weight: 400;
+  color: var(--bs-secondary-color);
+  margin-left: 0.15em;
+}
+
+.owl-value-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--owl-s1);
+  color: var(--bs-secondary-color);
+}
+
+.owl-state-line {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--owl-s2);
+}
+
+.owl-value-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--owl-s1) var(--owl-s4);
+  margin: 0 0 var(--owl-s3);
+}
+
+.owl-value-stats > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--owl-s2);
+  white-space: nowrap;
+}
+
+.owl-value-stats dt {
+  font-weight: 400;
+  color: var(--bs-secondary-color);
+}
+
+.owl-value-stats dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+@media (max-width: 767.98px) {
+  .owl-value-state {
+    align-items: flex-start;
+  }
+}
+
+/* the graph a golden share of the card's width, within the screen */
+.owl-value-graph {
+  height: clamp(220px, 40vh, 400px);
+}
+
+.owl-value-table {
+  max-height: 60vh;
+  margin-top: var(--owl-s3);
+  overflow: auto;
+}
+
+.owl-steps-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.owl-steps-table td,
+.owl-steps-table thead th {
+  text-align: right;
+}
+
+.owl-steps-table thead th:first-child {
+  text-align: left;
+}
+
+.owl-steps-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bs-body-bg);
+}
+
+/* -- a gauge ------------------------------------------------------------------- */
+
+/* the dial takes the room its tile has left, as large as fits */
+.owl-gauge-box {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.owl-gauge {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 48px;
+  margin-top: var(--owl-s1);
+}
+
+.owl-gauge svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.owl-gauge-track,
+.owl-gauge-fill {
+  fill: none;
+  stroke-width: 14;
+  stroke-linecap: round;
+}
+
+.owl-gauge-track {
+  stroke: var(--owl-track);
+}
+
+.owl-gauge-fill {
+  stroke: var(--owl-series);
+}
+
+.owl-gauge-value {
+  font-size: 32px;
+  font-weight: 600;
+  fill: var(--bs-body-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.owl-gauge-unit {
+  font-size: 16px;
+  font-weight: 400;
+  fill: var(--bs-secondary-color);
+}
+
+.owl-gauge-end {
+  font-size: 12px;
+  fill: var(--bs-secondary-color);
+  font-variant-numeric: tabular-nums;
+}
+
+.owl-stale .owl-gauge-value {
+  fill: var(--bs-secondary-color);
+}
+
+/* -- a dashboard: tiles on a grid of cells 1 wide and 144 px high ---------------- */
+
+.owl-board-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--owl-s2) var(--owl-s3);
+}
+
+.owl-board-field {
+  flex: 0 1 18rem;
+}
+
+.owl-board-field.is-narrow {
+  flex: 0 0 6.5rem;
+}
+
+.owl-board {
+  display: grid;
+  grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr));
+  grid-auto-rows: 144px;
+  gap: var(--owl-s2);
+  margin-top: var(--owl-s3);
+}
+
+.owl-board-cell,
+.owl-board-free {
+  grid-column: var(--x) / span var(--w);
+  grid-row: var(--y) / span var(--h);
+}
+
+/* a tile's words grow with its cell: a value read across a room on the wall */
+.owl-board-cell {
+  position: relative;
+  container-type: size;
+}
+
+.owl-board-tile,
+.owl-board-tile > .owl-tile {
+  height: 100%;
+  min-height: 0;
+}
+
+.owl-board-tile > .owl-tile {
+  overflow: hidden;
+}
+
+.owl-board .owl-tile-value {
+  font-size: clamp(var(--owl-t3), min(26cqh, 16cqw), 8rem);
+}
+
+.owl-board .owl-tile-word {
+  font-size: clamp(var(--owl-t2), min(20cqh, 12cqw), 6rem);
+}
+
+/* the day under a value takes the room its tile has left */
+.owl-board .owl-tile-spark {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 24px;
+  margin-top: var(--owl-s1);
+}
+
+.owl-board .owl-tile-spark > .owl-spark-link {
+  position: absolute;
+  inset: 0;
+}
+
+.owl-board .owl-tile-spark .owl-spark {
+  height: 100%;
+  margin-top: 0;
+}
+
+.owl-board .owl-tile-spark .owl-spark.is-empty {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+  margin: 0;
+}
+
+.owl-board-graph {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: var(--owl-s1);
+}
+
+.owl-board-graph .owl-spark {
+  height: 100%;
+}
+
+.owl-graph-tile .owl-tile-label a {
+  color: inherit;
+}
+
+.owl-board-text {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: var(--owl-s2) var(--owl-s3);
+  font-size: clamp(var(--owl-t1), min(22cqh, 9cqw), 4rem);
+  font-weight: 600;
+  line-height: 1.2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.owl-board-clock-box {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
+  padding: var(--owl-s2) var(--owl-s3);
+  border-radius: var(--bs-border-radius);
+  background: var(--bs-tertiary-bg);
+}
+
+.owl-board-clock {
+  font-size: clamp(var(--owl-t3), min(44cqh, 26cqw), 14rem);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.owl-board-date {
+  margin-top: var(--owl-s1);
+  font-size: clamp(var(--owl-t-1), min(12cqh, 7cqw), 3rem);
+  color: var(--bs-secondary-color);
+}
+
+.owl-board-empty {
+  grid-column: 1 / -1;
+  grid-row: 1 / span 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--owl-s3);
+  padding: var(--owl-s4);
+  border: 1px dashed var(--bs-border-color);
+  border-radius: var(--bs-border-radius-lg);
+  text-align: center;
+  color: var(--bs-secondary-color);
+}
+
+.owl-board-empty p {
+  max-width: 38rem;
+  margin: 0;
+}
+
+/* laying it out: each tile its own bar, a free cell a button */
+.owl-board.is-editing .owl-board-cell {
+  outline: 1px dashed var(--bs-border-color);
+  outline-offset: 2px;
+  border-radius: var(--bs-border-radius);
+}
+
+.owl-board.is-editing .owl-board-cell.is-picked {
+  outline: 2px solid var(--bs-primary);
+}
+
+/* the whole tile one button while laying out */
+.owl-board-pick {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  border-radius: var(--bs-border-radius);
+  background: transparent;
+  cursor: pointer;
+}
+
+.owl-board-pick:hover {
+  background: rgba(var(--bs-primary-rgb), 0.06);
+}
+
+.owl-board-pick:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+.owl-board-pick[aria-pressed="true"] {
+  background: rgba(var(--bs-primary-rgb), 0.08);
+}
+
+/* the chosen tile's tools, one row above the grid */
+.owl-board-tools {
+  min-height: 2.5rem;
+  margin-top: var(--owl-s3);
+  display: flex;
+  align-items: center;
+}
+
+.owl-board-picked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--owl-s2);
+  min-width: 0;
+}
+
+.owl-board-picked-name {
+  max-width: 18rem;
+  font-weight: 600;
+}
+
+.owl-board-free {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--bs-border-color);
+  border-radius: var(--bs-border-radius);
+  background: transparent;
+  color: var(--bs-secondary-color);
+  opacity: 0.55;
+}
+
+.owl-board-free:hover,
+.owl-board-free:focus-visible {
+  opacity: 1;
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-text-emphasis);
+}
+
+.owl-board-free svg {
+  width: 1.618rem;
+  height: 1.618rem;
+}
+
+/* a phone: one column in reading order, each tile its own height */
+@media (max-width: 575.98px) {
+  .owl-board {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+  }
+
+  .owl-board-cell {
+    grid-column: 1;
+    grid-row: auto;
+    height: calc(144px * var(--h));
+  }
+
+  .owl-board-free {
+    display: none;
+  }
+
+  .owl-board-empty {
+    grid-row: auto;
+  }
+}
+
+/* -- full screen: a tablet on the wall, the tiles and nothing else ---------------- */
+
+.owl-kiosk .owl-side,
+.owl-kiosk .owl-top,
+.owl-kiosk .owl-skip,
+.owl-kiosk .owl-board-bar {
+  display: none !important;
+}
+
+.owl-kiosk .owl-shell {
+  display: block;
+}
+
+.owl-kiosk .owl-main {
+  max-width: none;
+  padding: var(--owl-s3);
+}
+
+.owl-kiosk .owl-board {
+  margin-top: 0;
+}
+
+/* a screen on the wall stands still: a value changes without a flash */
+.owl-kiosk .owl-flash {
+  animation: none;
+}
+
+@media (min-width: 576px) {
+  .owl-kiosk .owl-board {
+    height: calc(100dvh - 2 * var(--owl-s3));
+    grid-template-rows: repeat(var(--rows, 1), minmax(0, 1fr));
+  }
+}
+
+.owl-kiosk-leave {
+  position: fixed;
+  right: var(--owl-s3);
+  bottom: var(--owl-s3);
+  z-index: 1030;
+  opacity: 0.4;
+}
+
+.owl-kiosk-leave:hover,
+.owl-kiosk-leave:focus-visible {
+  opacity: 1;
+}
+
+/* a day under a value is a link to its history */
+.owl-spark-link {
+  display: block;
+  color: inherit;
+  border-radius: var(--bs-border-radius-sm);
+}
+
+.owl-spark-link:focus-visible {
+  outline: 2px solid var(--bs-primary);
+  outline-offset: 2px;
+}
+
+/* -- displays (displays.html): the picture each display is sent, on its glass --- */
+
+.owl-lead {
+  max-width: 46rem;
+}
+
+.owl-screens {
+  display: grid;
+  gap: var(--owl-s4);
+}
+
+.owl-screen {
+  overflow: hidden;
+}
+
+/* a display's state: the dot hangs beside its words, on their first line */
+.owl-screen-state {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--owl-s2);
+}
+
+.owl-screen-state > .owl-dot {
+  margin-top: calc((1.5em - 0.618rem) / 2);
+}
+
+/* a wide screen: the picture on the left, its words and choices on the right, in the golden section */
+@media (min-width: 1200px) {
+  .owl-screen {
+    display: grid;
+    grid-template-columns: minmax(0, 1.618fr) minmax(17rem, 1fr);
+  }
+
+  .owl-screen > .owl-glass {
+    border-bottom: 0;
+    border-right: 1px solid var(--bs-border-color);
+  }
+}
+
+/* the display's glass: dark, as the display is, whatever the panel's theme */
+.owl-glass {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 9rem;
+  padding: var(--owl-s4) var(--owl-s3);
+  background: #050607;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.owl-glass-picture {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: #0b0d10;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* a small display shown at whole pixels: each of its pixels a sharp square */
+.owl-glass-picture.is-pixels {
+  image-rendering: pixelated;
+}
+
+.owl-glass.is-round .owl-glass-picture {
+  border-radius: 50%;
+}
+
+.owl-screen-head h2 {
+  font-size: var(--owl-t1);
+  font-weight: 600;
+  margin: 0 0 var(--owl-s1);
+}
+
+.owl-screen .owl-body > * + * {
+  margin-top: var(--owl-s3);
+}
+
+.owl-screen-form {
+  display: grid;
+  gap: var(--owl-s3);
+}
+
+/* sending: the ring of online, not yet filled */
+.owl-dot.is-sending {
+  border: 2px solid var(--owl-online);
+}
+
+/* the steps of setting a controller up over USB: done, now, to come */
+.owl-setup-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--owl-s2) var(--owl-s4);
+  list-style: none;
+  counter-reset: owl-setup-step;
+  padding: 0;
+  margin: 0;
+}
+
+.owl-setup-steps li {
+  counter-increment: owl-setup-step;
+  display: flex;
+  align-items: center;
+  gap: var(--owl-s2);
+  color: var(--bs-secondary-color);
+}
+
+.owl-setup-steps li::before {
+  content: counter(owl-setup-step);
+  display: inline-grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-size: var(--owl-t-1);
+}
+
+.owl-setup-steps li.is-done::before {
+  content: "\2713";
+}
+
+.owl-setup-steps li[aria-current="step"] {
+  color: var(--bs-body-color);
+  font-weight: 600;
+}
+
+.owl-setup-steps li[aria-current="step"]::before {
+  background: var(--bs-primary);
+  border-color: var(--bs-primary);
+  color: #fff;
+}
+
+/* what the board said over the cable */
+.owl-log {
+  max-height: 12rem;
+  overflow: auto;
+  margin-top: var(--owl-s2);
+  padding: var(--owl-s2);
+  font-size: var(--owl-t-1);
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: var(--bs-tertiary-bg);
+  border-radius: var(--bs-border-radius);
+}

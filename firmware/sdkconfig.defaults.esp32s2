@@ -1,0 +1,6 @@
+# The ESP32-S2 alone, on top of sdkconfig.defaults: ESP-IDF takes this file for that chip by its name.
+# Its 320 KB of SRAM hold the code that runs from RAM and the data together, so the WiFi's code stays in
+# flash: the room goes to the devices, the frames and the wiring. OWLOS's datagrams are small, and the WiFi
+# is fast enough for them without it.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n

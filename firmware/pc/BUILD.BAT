@@ -1,0 +1,34 @@
+@echo off
+rem The OWLOS protocol's C on this PC, with Visual Studio 2022's compiler:
+rem   BUILD.BAT            builds owltest.exe and owlpc.exe in pc\build, runs owltest
+rem   BUILD.BAT run FILE   then runs owlpc.exe against the server its setup line names
+rem                        (FILE holds the line: owl1 <host> <port> <id> <secret>)
+rem owlpc is a controller on the PC: the same owl_proto the boards run, made-up devices.
+rem Exit code: 0 built and checked, 1 a build or a check failed, 9 no compiler here.
+setlocal
+set VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat
+if not exist "%VCVARS%" (
+  echo Visual Studio 2022 C++ tools not found: %VCVARS%
+  exit /b 9
+)
+call "%VCVARS%" >nul
+cd /d "%~dp0"
+if not exist build mkdir build
+set PROTO=..\components\owl_proto
+set CORE=%PROTO%\owl_wire.c %PROTO%\owl_crc.c %PROTO%\owl_proto.c %PROTO%\owl_wiring.c %PROTO%\owl_values.c %PROTO%\owl_frame.c %PROTO%\owl_link.c %PROTO%\owl_node.c %PROTO%\owl_catalog.c %PROTO%\owl_catalog_find.c
+set FLAGS=/nologo /W4 /WX /wd4996 /O2 /I%PROTO%\include /Fobuild\ /Fdbuild\
+cl %FLAGS% test.c port_win.c %CORE% /Fe:build\owltest.exe >build\test.log
+if errorlevel 1 (
+  type build\test.log
+  echo owltest did not build
+  exit /b 1
+)
+cl %FLAGS% main.c port_win.c %CORE% /Fe:build\owlpc.exe >build\owlpc.log
+if errorlevel 1 (
+  type build\owlpc.log
+  echo owlpc did not build
+  exit /b 1
+)
+build\owltest.exe
+if errorlevel 1 exit /b 1
+if /i "%~1"=="run" build\owlpc.exe --line-file "%~2"

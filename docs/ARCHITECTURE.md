@@ -1,0 +1,343 @@
+# OWLOS: how it is built
+
+This is the map of the new OWLOS: what the pieces are, how they talk to each
+other and where each one lives in this repository. The bytes of the board
+protocol are in [PROTOCOL.md](PROTOCOL.md). The server's own manual (settings,
+accounts, protection, its HTTP API) is [server/README.md](../server/README.md).
+
+## 1. The picture
+
+```
+  a browser                          the OWLOS server                       a controller
+  (the panel, Bootstrap)             (C#, PostgreSQL)                       (ESP32, OWLOS firmware)
+ +--------------------+  HTTPS     +-------------------------+  UDP 8845  +----------------------------+
+ | controllers, values|<---------->| accounts, controllers,  |<---------->| its devices on its pins:   |
+ | graphs, dashboards,|  JSON, SSE | values, history, wiring,|  sealed    | sensors, actuators, panels |
+ | wiring, displays   |            | dashboards, screens     |  packets   |                            |
+ +--------------------+            +-------------------------+            | UART: a partner board      |
+                                                                          |   (Arduino...) - more pins |
+                                                                          | ESP-NOW: child controllers |
+                                                                          |   that have no WiFi of     |
+                                                                          |   their own                |
+                                                                          +----------------------------+
+```
+
+Three programs, one idea each:
+
+- **The controller** runs the drivers of the devices wired to it, says what
+  they read, does what it is told, and shows on a display what the server
+  draws. It holds no web page and no logic of its own: one firmware for every
+  board of a chip, told by the server what is wired where.
+- **The server** keeps everything: who owns which controller, what each one
+  has and says, the history of every number, the wiring, the pages. It is the
+  only one that talks to both sides.
+- **The panel** is the person's view of it all in a browser: plain pages,
+  Bootstrap, no build step.
+
+## 2. The words
+
+These words mean the same thing in the code, the protocol, the panel and this
+document.
+
+| Word | What it is |
+|---|---|
+| **controller** | One board with the OWLOS firmware (ESP32, S2, S3, C3, C6). It belongs to one person, has a name, a secret key and a record of when it was online. In the code: `Thing`. |
+| **device** | Something wired to a controller: a DHT22, a relay, a button, a display. A device is one **driver** on certain **pins**. It has an id of its own (`dht1`, `kitchen_relay`). |
+| **value** | One thing a device reads or takes: `dht1.temperature`, `relay1.on`. It has a type (text, int, float, bool), a unit and an access: *read* (only the controller says it) or *write* (a person may set it). In the code: `ThingProperty`. |
+| **reading** | One number of a value at one moment - the history behind a graph. |
+| **wish** | A value a person has set and the controller has not yet carried out. A wish is never shown as the value: the panel shows both until the controller reports it done. |
+| **wiring** | The list of a controller's devices: driver, pins, options. Made in the panel, kept by the server, sent to the controller, which runs it. |
+| **partner** | A second board joined to a controller by a UART wire - an Arduino with the sensors, say, while the ESP32 does the network. A partner is more pins of its controller: in the panel its devices are the controller's devices, marked "on the partner". |
+| **gateway**, **child** | A child is a full controller that reaches the server through another one, its gateway, over ESP-NOW radio - a dozen controllers in a flat, one of them on the WiFi. |
+| **display** | A device that shows pictures. The server draws them; the controller only shows them. |
+| **screen** | What a display shows: a layout made in the panel for that display's size. |
+| **dashboard** | A page of a person's own: the values they chose, as numbers, gauges, graphs and switches. |
+| **link** | One stretch of time a controller was online: from its HELLO to its last packet, with how it was connected and why it ended. |
+
+## 3. One firmware, the wiring from the panel
+
+Every board of a chip family runs the same firmware with every driver in it.
+What is wired to which pin is not built in: the person tells the panel, the
+server checks it and sends it to the controller, the controller keeps it in
+its flash and runs it. Changing a sensor's pin is an edit in the panel, not a
+new build.
+
+The server checks every wiring against the chip before it goes out:
+
+- the pin exists on that chip and can do what the role needs (an output, an
+  analog input, a pull-up);
+- the pin is not the flash's, not the USB's, and not used by another device
+  (an I2C bus is shared on purpose: devices on one bus share its two pins);
+- a pin with a catch (a strapping pin, an input-only pin, the serial
+  console's) is allowed, with the catch said next to it; an analog input is
+  offered only the ADC1 pins (ADC2 reads nothing while WiFi is on).
+
+The drivers and the chips are described once, in [catalog/](../catalog): the
+server checks against it, the panel builds its forms and pin pickers from it,
+the firmware has the same driver names. A controller that cannot start a
+device (the sensor does not answer, the pins are wrong for it) says so in that
+device's `state` value, and the panel shows it next to the device.
+
+A controller boots with its actuators in their safe state (a relay off), and
+goes back to it when a device is removed from its wiring.
+
+The firmware reaches a board from the panel: **Set it up over USB** writes the
+firmware built for the board's own chip (esptool-js over Web Serial, the parts
+the build made: firmware/README.md), then hands the board the WiFi and its
+setup line over the same cable (PROTOCOL.md 11) and watches it come online.
+The chip the board says it is becomes the controller's chip at its first
+HELLO.
+
+## 4. How a controller talks to the server
+
+The transport is ViewOwl's UDP delivery, which has run for a long time on real
+displays: its 15-byte header with a magic number, its windowed Go-Back-N
+transfer of chunks (8 in flight, 500 ms, 3 tries), its palette+LZ4 frames.
+OWLOS adds what a controller with relays needs on an open network, and the
+messages of values:
+
+- **Sealed packets.** Every packet but one kind of error is encrypted and
+  signed with AES-128-GCM. The keys of a link come from the controller's
+  secret and two random numbers, one from each side, so a packet copied from
+  the air opens nothing and cannot be played again.
+- **One session per link.** HELLO starts it: the controller says who it is,
+  what chip and firmware it runs, why it last restarted, which wiring it has.
+  WELCOME answers with the time, the intervals and the wiring the server
+  wants it to have.
+- **Values by number.** The controller first DECLAREs its values (names,
+  types, units) - once, and again only when they change. Then each REPORT is a
+  few bytes: a value's number and its value. The answer to a report carries
+  the wishes still open.
+- **Wishes go out at once.** When a person flips a switch, the server sends
+  SET to the controller right away - the link is kept open by the controller's
+  PING every 20 seconds, through any home router - and the controller's next
+  report shows it done.
+- **Transfers** (a wiring, a display's frame) go in chunks as in ViewOwl,
+  each checked by a CRC32 at the end.
+- **Through a gateway**, a child's packets travel inside its gateway's
+  packets (FORWARD). The child seals them with its own key: the gateway carries
+  them and cannot read or change them.
+
+A controller may also report over HTTPS (`POST /api/thing/report`, its key as
+the bearer token): for scripts and boards without the OWLOS firmware. The UDP
+protocol is the controller's own way.
+
+## 5. Online, offline and the controller's record
+
+A controller is **online** while its packets come. It is **offline** after 60
+seconds of silence, or at once when its link ends any other way: it said
+goodbye, it got a new key, the server stopped. Its next HELLO makes it online
+again. Each link is kept:
+
+- when it began and when it ended, and why: the controller went silent, said
+  goodbye, restarted (and why - power on, the reset button, a crash, a
+  watchdog, a brownout), or the server restarted;
+- how it was connected: directly over WiFi (network name, access point, channel,
+  signal) or through which gateway; its own address in the home network;
+- its firmware and how many times it has booted.
+
+From these the panel draws a controller's last day and week as a strip
+(online, offline, restarts), counts the drops and the restarts by reason, and
+says the time online in per cent. The controller's own health - WiFi signal,
+free memory, time since boot, the chip's temperature - comes with each PING
+and is kept as the values of a built-in device, `sys`, with the same graphs as
+any sensor.
+
+The address a controller's packets come from on the internet is never kept:
+the server holds it in memory to answer, and forgets it with the link.
+
+## 6. The server
+
+C# on .NET 9, ASP.NET Core minimal API, PostgreSQL through EF Core. The
+projects depend inwards: the Domain and the Protocol on nothing, the
+Application on both, the Infrastructure and the Render on the Application, and
+the Server - which puts them together - on all of them (server/README.md 1):
+
+| Project | What it holds |
+|---|---|
+| `Owlos.Domain` | The entities and their rules: controller, value, reading, link, device, dashboard, screen. No I/O. |
+| `Owlos.Protocol` | The board protocol: packets, sealing, messages, the wiring's bytes. No I/O, no other package - the fake board and the tests use it too. |
+| `Owlos.Application` | The use cases (a report, a wish, a device added) and the ports they need. |
+| `Owlos.Infrastructure` | PostgreSQL, the mail, the keys. |
+| `Owlos.Render` | Drawing a screen to pixels (SkiaSharp, the letters built in) and packing them as ViewOwl frames. |
+| `Owlos.Server` | HTTP, the UDP gateway, the live events, the pages. |
+| `tests/FakeBoard` | A controller in C#: the board's side of the protocol over real UDP. The tests and the rig drive it; run alone it reports made-up values to a server. |
+| `tests/PanelDemo` | The panel with a made-up house: the whole server, fake boards, a past, displays (server/README.md 9). |
+
+The UDP gateway is a hosted service in the server: one socket, one receive
+loop that never waits on the database, a session per link. It calls the same
+use cases as HTTP: a report over UDP and a report over HTTPS end in the same
+code.
+
+Live changes reach the panel as server-sent events (`GET /api/live`): a value
+changed, a controller went online or offline, a wiring taken, a display shown a new
+picture. No WebSocket, no library.
+
+## 7. The panel
+
+Plain HTML and JavaScript modules in `server/web`, Bootstrap 5.3 kept in the
+repository (the site's policy loads nothing from elsewhere), graphs drawn in
+SVG by its own small code. Its words, numbers and dates are English
+(`LOCALE` en-GB), whatever the browser's language. The side bar holds
+Controllers, the person's dashboards by name with **New dashboard** under them,
+and Account at its foot. The pages:
+
+- **Controllers** - all of the person's controllers, the state of each first:
+  online or offline and since when, the signal, the number of devices, a
+  problem if there is one, and a strip of the last 24 hours online.
+- **A controller** - its devices with their values live (a sparkline of the
+  day under each number, a switch for a relay), the **wiring** (add a device:
+  pick the driver, then the pins from the chip's own pins), the **connection**
+  record (the strip, the drops, the restarts), its settings (rename, a new key,
+  delete). Each value's day is a link to its own page.
+- **A value** (`value.html`) - its history over an hour, a day, a week or a
+  month (steps of 1 minute, 5 minutes, 30 minutes, 2 hours): the line of the
+  steps' averages over a band from their lowest to their highest, a gap where
+  there was no reading; the span's lowest, highest and average (each step
+  weighed by its readings); for a switch, the share of the time it was on.
+  The same steps as a table, and as a CSV file (times in UTC, ISO 8601). The
+  server counts the steps (`GET /api/things/{id}/series` with `driver` and
+  `name`), so a month is 360 rows, not 40,000 readings.
+- **A dashboard** (`dashboard.html`) - a page of one's own: tiles on a grid
+  of 1 to 12 columns, 144 px a row (up to 24 rows, 48 tiles), each a number
+  with its day, a gauge between two ends, a graph over a span, a switch, a
+  text or the clock, of any of the person's controllers; live like the
+  controller's page. **Edit** lays it out: choose a tile, then change it, move
+  it (the arrow keys too) or take it away; a free cell adds one there; nothing
+  is kept until **Save**, and the server checks the whole layout (no tile off
+  the grid or on another, every value one of the person's). **Full screen**
+  is for a tablet on the wall: the tiles fill the screen, their words grow
+  with them, the screen stays awake (the Wake Lock, where the browser has
+  it), nothing flashes; `?kiosk=1` opens a dashboard so. On a phone the tiles
+  stand in one column, in reading order.
+- **Displays** - what each display shows: a screen made for its size, with a
+  preview that is the very picture the server sends (section 8).
+- **Account** - name, password, sessions, mail links.
+
+**Set it up over USB** - offered right after a controller is added, and on
+the page of one that has never connected - is a dialog of four steps, the
+step it is on said above them:
+
+1. **Connect**: the browser's own list of ports. The panel asks the board who
+   it is; one that runs no OWLOS is asked through its chip's ROM loader.
+2. **Firmware**: written when the board has none or another version, kept
+   when it runs the panel's own (the person can write it again). Erasing the
+   whole flash first is a box the person ticks, never ticked for them; while
+   the firmware is written the dialog cannot be closed.
+3. **WiFi**: the network and its password, sent over the cable with the
+   setup line. The server never sees the password.
+4. **Online**: the board's own words - joining the WiFi, its address, the
+   server's answer - until it is online.
+
+Each failure says what to do next: hold BOOT and press RESET, a 2.4 GHz
+network, the password again, a firewall on the UDP port, a server name the
+board cannot reach. It needs Web Serial (Chrome or Edge, on https or
+localhost); elsewhere the panel says so and gives the steps by hand.
+
+The panel follows the seven principles of ISO 9241-110 and WCAG 2.2 AA:
+
+| Principle | In the panel |
+|---|---|
+| Suitable for the task | The first screen answers "is everything working?" - state before detail. |
+| Self-descriptive | Every value has its unit and its age ("21.5 °C, 12 s ago"); offline says since when; a wish says it is waiting for the controller. |
+| Conforms to expectations | Bootstrap's conventions; one colour, one meaning: green online, grey offline, amber stale, red a fault. |
+| Learnable | An empty page says what to do next ("No devices yet: add one - pick the driver, then the pins"). |
+| Controllable | Nothing changes without the person; a long action can be cancelled; the panel never hides the controller's own word. |
+| Robust to errors | The pin picker cannot make a conflict; a message says how to fix, not only what is wrong; deleting asks for the name. |
+| Engaging | Calm and tidy; the dashboards are the person's own. |
+
+Keyboard everywhere, labels on every control, contrast at AA, nothing told by
+colour alone.
+
+## 8. Displays: the server draws
+
+A display controller needs no drawing code of its own. The server draws a
+screen - numbers, gauges, graphs, a clock - at the display's size, packs the
+picture as a ViewOwl frame (a palette of up to 255 colours and the pixels as
+LZ4 blocks: a dashboard of nine tiles at 480x320 is about 19 KB, a clock on
+a 128x64 OLED 650 bytes) and sends it when it changes (PROTOCOL.md 8). The
+controller decodes it in strips straight to the panel.
+
+So one controller can gather the readings and another, flashed with the same
+firmware and only a display in its wiring, can show them. A display shows one
+of the person's dashboards (section 7), drawn at the display's size: the same
+tiles as in the browser, any values of any of the person's controllers. A
+display with no dashboard chosen shows a clock.
+
+**How a picture is drawn** (`server/Owlos.Render`, SkiaSharp):
+
+- **The look** is the panel's dark one, its colours with one meaning each,
+  the dashboard's grid scaled to the display. The small words - a tile's
+  name, its day - are one size in every tile, from the size of one cell of
+  the grid; a tile's big number is as big as its tile allows.
+- **A round display**: a dashboard of one tile stands centred in the circle;
+  one of several tiles is laid out in the square inside it.
+- **A one-colour display**: no tile surfaces, the lines as they are, every
+  letter bold and drawn hard: fitted to whole pixels by the face's own hints
+  and set down on whole pixels, so a letter is the same wherever it stands.
+  (Drawn smooth and cut at half brightness, a letter changed with the
+  fraction of a pixel it fell on, and at 8 to 10 pixels an e filled in to an
+  o.)
+- **The letters** are DejaVu Sans Condensed (`server/fonts`), Book for the
+  words and Bold for what a tile is for - its value, the time - the faces
+  OWLOS Flight Radar draws its figures and its paper in. They are built into
+  Owlos.Render: every server draws the same whatever fonts its system has.
+  Every figure stands in a cell of one width, so a value or the clock keeps
+  its size and its place while its figures change. A letter DejaVu lacks
+  (Chinese, say) comes from a font of the server's own system, when it has
+  one.
+- **The time zone** is each display's own, for its clock and its graphs'
+  times: one of the zones the server's system knows - IANA names on Linux
+  (from tzdata: a container needs the package), Windows' own names on
+  Windows. The panel offers them, this browser's time first.
+
+**When it is drawn** (`ScreenWorker`, a second at a time):
+
+- at once, when the person chooses what it shows, or when its controller
+  comes online running its wiring;
+- when a value it shows changes, at most every `Screens:DrawEverySeconds` (10);
+- at each new minute while it tells the time (a clock, a value's age);
+- every `Screens:GraphEveryMinutes` (5) whatever happens: its graphs move on.
+
+A picture goes to the controller only when it differs from the one the
+display shows, and a refused one never again; an offline controller keeps
+its last. A picture that fails to draw pauses that display for a minute and
+is written to the log once a minute at most.
+
+**The Displays page** lists every display of the person's controllers: the
+picture as it was sent (at whole pixels: a small OLED two or three times its
+size), how it stands (shown, sending, offline, waiting for its wiring, too
+big), and its two choices - a dashboard or the clock, and the time zone -
+each kept as soon as it is made. A controller's page links each of its
+displays there.
+
+## 9. Security
+
+- A controller's secret is 32 random bytes, shown once when it is added (as
+  part of its setup line) and kept by the server sealed (AES-256-GCM, a key
+  from the server's pepper) - a copy of the database opens no controller.
+- Every packet is sealed (section 4); a HELLO is refused if it is older than
+  the last one accepted; an unsealed error is the only plain packet, and it is
+  never larger than the packet it answers.
+- The UDP gateway counts packets per address in memory and drops a flood; a
+  controller's mistakes never block an address (server/README.md 3).
+- People's side is the server's account system: verified mail, sessions,
+  lockouts, the IP guard, the admin behind a key, an allow-list and TOTP.
+- The panel's pages may use the serial port and no other device of the
+  browser's (Permissions-Policy: `serial=(self)`; the camera, USB, HID,
+  Bluetooth and the rest off), and only when the person picks the port.
+  Setting a board up over USB makes it a new key first, so a setup line
+  given out before stops working. The WiFi's password goes from the page to
+  the board only; neither it nor the controller's secret is ever said back.
+
+## 10. Where things are
+
+| Folder | What |
+|---|---|
+| `server/` | The server, its tests, its rig and the panel (`server/web`). |
+| `catalog/` | The drivers and the chips, shared by the server, the panel and the firmware. |
+| `firmware/` | The ESP-IDF firmware for the ESP32 family (firmware/README.md). |
+| `server/web/firmware/` | Each chip's firmware as the panel writes it, copied there by `firmware/BUILD.BAT`; not in git. |
+| `partner/` | Not made yet: the partner's firmware for an Arduino on the UART. |
+| `docs/` | This map and the protocol. |
+| `OWLOS/`, `OWLOSAdmin/`, ... | The first OWLOS (Arduino firmware, the Windows admin): kept as a reference, not built or flashed. |

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The screens the server draws for displays (docs/ARCHITECTURE.md 8):
+       a picture (Application's ScreenPicture) drawn with SkiaSharp in the
+       screens' own lettering (server/fonts, built in here), brought down to
+       a palette and packed as the frames of docs/PROTOCOL.md 8 (palette and
+       LZ4 blocks, as ViewOwl makes them). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RootNamespace>Owlos.Render</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="4.151.2" />
+    <!-- A Linux server needs no fontconfig: every letter comes from the fonts built in here. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.151.2" />
+    <PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Owlos.Application\Owlos.Application.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\fonts\DejaVuSansCondensed.ttf" LogicalName="Owlos.Render.DejaVuSansCondensed.ttf" />
+    <EmbeddedResource Include="..\fonts\DejaVuSansCondensed-Bold.ttf" LogicalName="Owlos.Render.DejaVuSansCondensed-Bold.ttf" />
+  </ItemGroup>
+
+</Project>

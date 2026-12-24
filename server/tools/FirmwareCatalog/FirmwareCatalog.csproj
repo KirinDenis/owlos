@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Writes firmware/components/owl_proto/owl_catalog.c from catalog/drivers.json:
+       the firmware's drivers declare the values the server's catalog says. Run it
+       after a change to drivers.json (README.md 10); the unit tests check its output
+       is the file in the repository. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Owlos.Application\Owlos.Application.csproj" />
+  </ItemGroup>
+
+</Project>

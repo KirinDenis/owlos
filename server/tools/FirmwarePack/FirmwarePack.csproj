@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Copies a firmware build for the panel to flash: the parts its flash_args names and a
+       manifest.json saying where each goes, into server/web/firmware/CHIP/. firmware/BUILD.BAT
+       runs it after every build that comes right (README.md 10). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Owlos.Application\Owlos.Application.csproj" />
+  </ItemGroup>
+
+</Project>

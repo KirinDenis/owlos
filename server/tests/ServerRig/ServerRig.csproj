@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The whole server against a real PostgreSQL (README.md 8): starts its own
+       server on a free port, runs the flow, prints PASS/FAIL per check. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- For Totp.Code (the admin's authenticator), DatabaseProbe and Npgsql (emptying the test database). -->
+    <ProjectReference Include="..\..\Owlos.Infrastructure\Owlos.Infrastructure.csproj" />
+    <!-- A board over UDP (BoardClient), for the gateway's checks. -->
+    <ProjectReference Include="..\FakeBoard\FakeBoard.csproj" />
+    <!-- SkiaSharp, to read a display's PNG for the PC board's check (firmware/pc). -->
+    <ProjectReference Include="..\..\Owlos.Render\Owlos.Render.csproj" />
+  </ItemGroup>
+
+</Project>

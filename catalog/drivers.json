@@ -1,0 +1,234 @@
+{
+  "about": "Every driver of the OWLOS firmware: what it is, the pins it needs and what each must be able to do (in, out, analog, pwm), its options, and the values it declares. Every device also has a value 'state' (text). The server checks wirings against this, the panel builds its forms from it, the firmware has the same driver ids.",
+  "drivers": [
+    {
+      "id": "dht", "kind": "sensor", "title": "DHT11 or DHT22 (AM2302): temperature and humidity",
+      "pins": [ { "role": "data", "title": "Data", "can": ["in", "out"] } ],
+      "options": [
+        { "key": "model", "title": "Model", "default": 22, "values": [ { "value": 11, "title": "DHT11" }, { "value": 22, "title": "DHT22, AM2302" } ] },
+        { "key": "every", "title": "Read every (s)", "default": 10, "min": 2, "max": 3600 }
+      ],
+      "values": [
+        { "name": "temperature", "title": "Temperature", "type": "float", "unit": "C" },
+        { "name": "humidity", "title": "Humidity", "type": "float", "unit": "%" }
+      ]
+    },
+    {
+      "id": "ds18b20", "kind": "sensor", "title": "DS18B20: temperature on a 1-Wire line",
+      "pins": [ { "role": "data", "title": "Data", "can": ["in", "out"] } ],
+      "options": [ { "key": "every", "title": "Read every (s)", "default": 10, "min": 1, "max": 3600 } ],
+      "values": [ { "name": "temperature", "title": "Temperature", "type": "float", "unit": "C" } ]
+    },
+    {
+      "id": "bme280", "kind": "sensor", "title": "BME280: temperature, humidity and pressure (I2C)",
+      "pins": [
+        { "role": "sda", "title": "SDA", "can": ["in", "out"], "bus": "i2c" },
+        { "role": "scl", "title": "SCL", "can": ["in", "out"], "bus": "i2c" }
+      ],
+      "options": [
+        { "key": "address", "title": "I2C address", "default": 118, "values": [ { "value": 118, "title": "0x76" }, { "value": 119, "title": "0x77" } ] },
+        { "key": "every", "title": "Read every (s)", "default": 10, "min": 1, "max": 3600 }
+      ],
+      "values": [
+        { "name": "temperature", "title": "Temperature", "type": "float", "unit": "C" },
+        { "name": "humidity", "title": "Humidity", "type": "float", "unit": "%" },
+        { "name": "pressure", "title": "Pressure", "type": "float", "unit": "hPa" }
+      ]
+    },
+    {
+      "id": "sht3x", "kind": "sensor", "title": "SHT30, SHT31, SHT35: temperature and humidity (I2C)",
+      "pins": [
+        { "role": "sda", "title": "SDA", "can": ["in", "out"], "bus": "i2c" },
+        { "role": "scl", "title": "SCL", "can": ["in", "out"], "bus": "i2c" }
+      ],
+      "options": [
+        { "key": "address", "title": "I2C address", "default": 68, "values": [ { "value": 68, "title": "0x44" }, { "value": 69, "title": "0x45" } ] },
+        { "key": "every", "title": "Read every (s)", "default": 10, "min": 1, "max": 3600 }
+      ],
+      "values": [
+        { "name": "temperature", "title": "Temperature", "type": "float", "unit": "C" },
+        { "name": "humidity", "title": "Humidity", "type": "float", "unit": "%" }
+      ]
+    },
+    {
+      "id": "bh1750", "kind": "sensor", "title": "BH1750: light (I2C)",
+      "pins": [
+        { "role": "sda", "title": "SDA", "can": ["in", "out"], "bus": "i2c" },
+        { "role": "scl", "title": "SCL", "can": ["in", "out"], "bus": "i2c" }
+      ],
+      "options": [
+        { "key": "address", "title": "I2C address", "default": 35, "values": [ { "value": 35, "title": "0x23" }, { "value": 92, "title": "0x5C" } ] },
+        { "key": "every", "title": "Read every (s)", "default": 5, "min": 1, "max": 3600 }
+      ],
+      "values": [ { "name": "light", "title": "Light", "type": "float", "unit": "lx" } ]
+    },
+    {
+      "id": "analog", "kind": "sensor", "title": "Analog input: a voltage, a potentiometer, a soil probe",
+      "pins": [ { "role": "in", "title": "Input", "can": ["analog"] } ],
+      "options": [ { "key": "every", "title": "Read every (s)", "default": 5, "min": 1, "max": 3600 } ],
+      "values": [
+        { "name": "raw", "title": "Raw reading", "type": "int", "unit": "" },
+        { "name": "volts", "title": "Voltage", "type": "float", "unit": "V" }
+      ]
+    },
+    {
+      "id": "button", "kind": "sensor", "title": "Button, switch or contact",
+      "pins": [ { "role": "in", "title": "Input", "can": ["in"] } ],
+      "options": [
+        { "key": "pull", "title": "Pull", "default": 1, "values": [ { "value": 0, "title": "none" }, { "value": 1, "title": "up (to the pin's own resistor)" }, { "value": 2, "title": "down" } ] },
+        { "key": "invert", "title": "Pressed is", "default": 1, "values": [ { "value": 1, "title": "low (to ground)" }, { "value": 0, "title": "high" } ] }
+      ],
+      "values": [
+        { "name": "pressed", "title": "Pressed", "type": "bool", "unit": "" },
+        { "name": "presses", "title": "Presses", "type": "int", "unit": "" }
+      ]
+    },
+    {
+      "id": "motion", "kind": "sensor", "title": "Motion sensor (PIR, radar)",
+      "pins": [ { "role": "in", "title": "Output of the sensor", "can": ["in"] } ],
+      "options": [],
+      "values": [ { "name": "motion", "title": "Motion", "type": "bool", "unit": "" } ]
+    },
+    {
+      "id": "relay", "kind": "actuator", "title": "Relay or any on/off output",
+      "pins": [ { "role": "out", "title": "Output", "can": ["out"] } ],
+      "options": [
+        { "key": "invert", "title": "On is", "default": 0, "values": [ { "value": 0, "title": "high" }, { "value": 1, "title": "low (most relay boards)" } ] },
+        { "key": "safe", "title": "At start and when the server is gone", "default": 0, "values": [ { "value": 0, "title": "off" }, { "value": 1, "title": "on" } ] }
+      ],
+      "values": [ { "name": "on", "title": "Switch", "type": "bool", "unit": "", "access": "write" } ]
+    },
+    {
+      "id": "led", "kind": "actuator", "title": "Dimmable LED, fan or motor (PWM)",
+      "pins": [ { "role": "out", "title": "Output", "can": ["out", "pwm"] } ],
+      "options": [
+        { "key": "invert", "title": "Full is", "default": 0, "values": [ { "value": 0, "title": "high" }, { "value": 1, "title": "low" } ] },
+        { "key": "hz", "title": "PWM frequency (Hz)", "default": 5000, "min": 50, "max": 40000 }
+      ],
+      "values": [ { "name": "level", "title": "Level", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
+    },
+    {
+      "id": "ws2812", "kind": "actuator", "title": "WS2812 (NeoPixel) LED or strip",
+      "pins": [ { "role": "data", "title": "Data in", "can": ["out"] } ],
+      "options": [ { "key": "count", "title": "LEDs", "default": 1, "min": 1, "max": 300 } ],
+      "values": [
+        { "name": "color", "title": "Colour", "type": "text", "unit": "", "access": "write" },
+        { "name": "level", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 }
+      ]
+    },
+    {
+      "id": "buzzer", "kind": "actuator", "title": "Buzzer",
+      "pins": [ { "role": "out", "title": "Output", "can": ["out", "pwm"] } ],
+      "options": [ { "key": "hz", "title": "Tone (Hz)", "default": 2000, "min": 100, "max": 10000 } ],
+      "values": [ { "name": "beep", "title": "Beep (ms)", "type": "int", "unit": "ms", "access": "write", "min": 0, "max": 10000 } ]
+    },
+    {
+      "id": "servo", "kind": "actuator", "title": "Servo",
+      "pins": [ { "role": "out", "title": "Signal", "can": ["out", "pwm"] } ],
+      "options": [],
+      "values": [ { "name": "angle", "title": "Angle", "type": "int", "unit": "deg", "access": "write", "min": 0, "max": 180 } ]
+    },
+    {
+      "id": "ili9341", "kind": "display", "title": "ILI9341 colour display, 240x320 (SPI)",
+      "pins": [
+        { "role": "sclk", "title": "SCK", "can": ["out"], "bus": "spi" },
+        { "role": "mosi", "title": "MOSI (SDA, DIN)", "can": ["out"], "bus": "spi" },
+        { "role": "cs", "title": "CS", "can": ["out"] },
+        { "role": "dc", "title": "DC (RS)", "can": ["out"] },
+        { "role": "rst", "title": "RESET", "can": ["out"], "optional": true },
+        { "role": "bl", "title": "Backlight", "can": ["out", "pwm"], "optional": true }
+      ],
+      "options": [
+        { "key": "width", "title": "Width", "default": 320, "min": 16, "max": 480 },
+        { "key": "height", "title": "Height", "default": 240, "min": 16, "max": 480 },
+        { "key": "rotation", "title": "Rotation", "default": 1, "values": [ { "value": 0, "title": "0" }, { "value": 1, "title": "90" }, { "value": 2, "title": "180" }, { "value": 3, "title": "270" } ] },
+        { "key": "invert", "title": "Invert colours (IPS panels)", "default": 0, "values": [ { "value": 0, "title": "no" }, { "value": 1, "title": "yes" } ] },
+        { "key": "bgr", "title": "Colour order", "default": 1, "values": [ { "value": 0, "title": "RGB" }, { "value": 1, "title": "BGR" } ] },
+        { "key": "mhz", "title": "SPI clock (MHz)", "default": 40, "min": 1, "max": 80 }
+      ],
+      "values": [ { "name": "brightness", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
+    },
+    {
+      "id": "ili9486", "kind": "display", "title": "ILI9486 colour display, 320x480 (SPI)",
+      "pins": [
+        { "role": "sclk", "title": "SCK", "can": ["out"], "bus": "spi" },
+        { "role": "mosi", "title": "MOSI (SDA, DIN)", "can": ["out"], "bus": "spi" },
+        { "role": "cs", "title": "CS", "can": ["out"] },
+        { "role": "dc", "title": "DC (RS)", "can": ["out"] },
+        { "role": "rst", "title": "RESET", "can": ["out"], "optional": true },
+        { "role": "bl", "title": "Backlight", "can": ["out", "pwm"], "optional": true }
+      ],
+      "options": [
+        { "key": "width", "title": "Width", "default": 480, "min": 16, "max": 480 },
+        { "key": "height", "title": "Height", "default": 320, "min": 16, "max": 480 },
+        { "key": "rotation", "title": "Rotation", "default": 1, "values": [ { "value": 0, "title": "0" }, { "value": 1, "title": "90" }, { "value": 2, "title": "180" }, { "value": 3, "title": "270" } ] },
+        { "key": "invert", "title": "Invert colours (IPS panels)", "default": 0, "values": [ { "value": 0, "title": "no" }, { "value": 1, "title": "yes" } ] },
+        { "key": "bgr", "title": "Colour order", "default": 1, "values": [ { "value": 0, "title": "RGB" }, { "value": 1, "title": "BGR" } ] },
+        { "key": "mhz", "title": "SPI clock (MHz)", "default": 26, "min": 1, "max": 80 }
+      ],
+      "values": [ { "name": "brightness", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
+    },
+    {
+      "id": "st7789", "kind": "display", "title": "ST7789 colour display, 240x240 or 240x320 (SPI)",
+      "pins": [
+        { "role": "sclk", "title": "SCK (SCL)", "can": ["out"], "bus": "spi" },
+        { "role": "mosi", "title": "MOSI (SDA)", "can": ["out"], "bus": "spi" },
+        { "role": "cs", "title": "CS", "can": ["out"], "optional": true },
+        { "role": "dc", "title": "DC", "can": ["out"] },
+        { "role": "rst", "title": "RESET", "can": ["out"], "optional": true },
+        { "role": "bl", "title": "Backlight", "can": ["out", "pwm"], "optional": true }
+      ],
+      "options": [
+        { "key": "width", "title": "Width", "default": 240, "min": 16, "max": 480 },
+        { "key": "height", "title": "Height", "default": 240, "min": 16, "max": 480 },
+        { "key": "rotation", "title": "Rotation", "default": 0, "values": [ { "value": 0, "title": "0" }, { "value": 1, "title": "90" }, { "value": 2, "title": "180" }, { "value": 3, "title": "270" } ] },
+        { "key": "invert", "title": "Invert colours (IPS panels)", "default": 1, "values": [ { "value": 0, "title": "no" }, { "value": 1, "title": "yes" } ] },
+        { "key": "bgr", "title": "Colour order", "default": 0, "values": [ { "value": 0, "title": "RGB" }, { "value": 1, "title": "BGR" } ] },
+        { "key": "mhz", "title": "SPI clock (MHz)", "default": 40, "min": 1, "max": 80 }
+      ],
+      "values": [ { "name": "brightness", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
+    },
+    {
+      "id": "gc9a01", "kind": "display", "title": "GC9A01 round colour display, 240x240 (SPI)",
+      "pins": [
+        { "role": "sclk", "title": "SCK (SCL)", "can": ["out"], "bus": "spi" },
+        { "role": "mosi", "title": "MOSI (SDA)", "can": ["out"], "bus": "spi" },
+        { "role": "cs", "title": "CS", "can": ["out"] },
+        { "role": "dc", "title": "DC", "can": ["out"] },
+        { "role": "rst", "title": "RESET", "can": ["out"], "optional": true },
+        { "role": "bl", "title": "Backlight", "can": ["out", "pwm"], "optional": true }
+      ],
+      "options": [
+        { "key": "rotation", "title": "Rotation", "default": 0, "values": [ { "value": 0, "title": "0" }, { "value": 1, "title": "90" }, { "value": 2, "title": "180" }, { "value": 3, "title": "270" } ] },
+        { "key": "mhz", "title": "SPI clock (MHz)", "default": 40, "min": 1, "max": 80 }
+      ],
+      "size": { "width": 240, "height": 240, "round": true },
+      "values": [ { "name": "brightness", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
+    },
+    {
+      "id": "ssd1306", "kind": "display", "title": "SSD1306 monochrome OLED, 128x64 or 128x32 (I2C)",
+      "pins": [
+        { "role": "sda", "title": "SDA", "can": ["in", "out"], "bus": "i2c" },
+        { "role": "scl", "title": "SCL", "can": ["in", "out"], "bus": "i2c" }
+      ],
+      "options": [
+        { "key": "address", "title": "I2C address", "default": 60, "values": [ { "value": 60, "title": "0x3C" }, { "value": 61, "title": "0x3D" } ] },
+        { "key": "height", "title": "Height", "default": 64, "values": [ { "value": 64, "title": "64" }, { "value": 32, "title": "32" } ] }
+      ],
+      "size": { "width": 128, "height": 64, "mono": true },
+      "values": [ { "name": "brightness", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
+    },
+    {
+      "id": "partner", "kind": "link", "title": "Partner board on a UART (an Arduino with more pins)",
+      "pins": [
+        { "role": "tx", "title": "TX (to the partner's RX)", "can": ["out"] },
+        { "role": "rx", "title": "RX (from the partner's TX)", "can": ["in"] }
+      ],
+      "options": [
+        { "key": "board", "title": "Partner board", "default": 1, "values": [ { "value": 1, "title": "Arduino Uno or Nano", "chip": "atmega328p" }, { "value": 2, "title": "Arduino Mega", "chip": "atmega2560" } ] },
+        { "key": "baud", "title": "Baud", "default": 115200, "values": [ { "value": 9600, "title": "9600" }, { "value": 57600, "title": "57600" }, { "value": 115200, "title": "115200" } ] }
+      ],
+      "values": [ { "name": "online", "title": "Partner answers", "type": "bool", "unit": "" } ]
+    }
+  ]
+}
