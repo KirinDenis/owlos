@@ -11,10 +11,11 @@ namespace Owlos.Server.Boards;
 /// transfer of chunks - its wiring, or a picture for one of its displays
 /// (docs/PROTOCOL.md 8), drawn by the ScreenWorker; to a display the
 /// controller draws itself (its HELLO names it, with the key of the layout
-/// its firmware was built with), the picture's settings instead. A loop of its own
-/// handles its items one at a time - a packet, the clock's tick, the news -
-/// so its state is never touched by two threads, and a slow database holds
-/// up this controller only.
+/// its firmware was built with), the picture's settings instead - or a
+/// firmware over the air, signed by the server's key (docs/PROTOCOL.md 12).
+/// A loop of its own handles its items one at a time - a packet, the clock's
+/// tick, the news - so its state is never touched by two threads, and a slow
+/// database holds up this controller only.
 /// </summary>
 public sealed class BoardSession
 {
@@ -24,6 +25,9 @@ public sealed class BoardSession
     /// <summary>A transfer that failed is started again this much later, this many times in a session.</summary>
     public static readonly TimeSpan TransferPause = TimeSpan.FromSeconds(5);
     public const int TransferTries = 3;
+
+    /// <summary>A firmware's progress is kept and told at most this often.</summary>
+    public static readonly TimeSpan FirmwareGap = TimeSpan.FromSeconds(1);
 
     private readonly UdpGateway _gateway;
     private readonly BoardParts _parts;
@@ -56,6 +60,17 @@ public sealed class BoardSession
     // values and of the histories it kept or refused - the same are not sent again. Forgotten once settings or a frame go to it.
     private readonly Dictionary<string, uint> _valuesSent = new();
     private readonly Dictionary<string, uint> _historiesSent = new();
+    // A firmware over the air (docs/PROTOCOL.md 12): the update going, its bytes signed. What became of it is kept once the item that changed
+    // it is handled (KeepFirmware), its progress at most once a FirmwareGap. One is looked for when the session starts and when one is sent;
+    // once one is written, the controller restarts into it, and no transfer more goes in this session.
+    private FirmwareOut? _firmware;
+    private bool _firmwareLook = true;
+    private bool _firmwareChanged;
+    private DateTimeOffset _firmwareKept;
+    private int _firmwareFailures;
+    private bool _firmwareWritten;
+    // The session's first sealed packet was taken: what came of a firmware written before is known.
+    private bool _reached;
     private bool _ended;
 
     public BoardSession(UdpGateway gateway, BoardParts parts, ushort number, HelloTaken taken, LinkKeys keys, BoardPath path, int mtu, DateTimeOffset now,
@@ -174,6 +189,8 @@ public sealed class BoardSession
                 await End(s.Reason);
                 break;
         }
+
+        await KeepFirmware();
     }
 
     private DateTimeOffset Now => _parts.Clock.UtcNow;
@@ -231,6 +248,13 @@ public sealed class BoardSession
             _log.LogDebug("controller {Thing}: a {Type} that does not read: {Why}", ThingId, h.Type, e.Message);
         }
 
+        if (!_reached)
+        {
+            // Sealed with this session's keys: the controller took its WELCOME, and a firmware on trial stays (docs/PROTOCOL.md 12).
+            _reached = true;
+            await _parts.Firmware.Reached(Thing, now);
+        }
+
         if ((h.Flags & PacketFlags.Bye) != 0)
         {
             await End(LinkEnd.Bye);
@@ -256,7 +280,8 @@ public sealed class BoardSession
                 if (d is not null)
                 {
                     _parts.Frames.Shows(ThingId, d.Device.Id, f.Crc, Now);
-                    _parts.Frames.Draws(ThingId, d.Device.Id, new ScreenDrawing(DrawsItself(d, _parts.Frames.Drawn(ThingId, d.Device.Id)), _built.ContainsKey(d.Device.Id)));
+                    _parts.Frames.Draws(ThingId, d.Device.Id, new ScreenDrawing(DrawsItself(d, _parts.Frames.Drawn(ThingId, d.Device.Id)), _built.ContainsKey(d.Device.Id),
+                                                                    HeldKey(d.Device.Id)));
                 }
             }
         }
@@ -366,6 +391,12 @@ public sealed class BoardSession
             if (transfer == _transfer.Transfer)
             {
                 _transfer.Acked(next);
+                if (_transfer.Kind == TransferKind.Firmware && _firmware is not null)
+                {
+                    _firmware.Update.Progress(Math.Min((long)next * _transfer.Chunk, _transfer.Bytes.Length));
+                    _firmwareChanged = true;
+                }
+
                 if (_transfer.AllIn)
                 {
                     _stage = TransferStage.Finishing;
@@ -388,30 +419,20 @@ public sealed class BoardSession
                 _stage = TransferStage.Sending;
                 SendChunks(now);
                 break;
-            case StartStatus.Have:
+            case StartStatus.Have when _transfer?.Kind != TransferKind.Firmware:
                 await Kept();
                 break;
             case StartStatus.Busy:
                 TransferOver(now, failed: false);
                 break;
             default:
-                _log.LogWarning("controller {Thing}: a transfer of {Bytes} bytes is too big for it", ThingId, _transfer?.Bytes.Length);
-                if (IsNews(_transfer?.Kind))
+                _log.LogWarning("controller {Thing}: it would not take a transfer of {Bytes} bytes ({Status})", ThingId, _transfer?.Bytes.Length, status);
+                if (!NotTaken(ScreenFrames.TooBig, BoardFirmware.NoRoom, now))
                 {
-                    NewsSent();
-                    TransferOver(now, failed: false);
-                    break;
+                    _transferFailures = TransferTries;
+                    TransferOver(now, failed: true);
                 }
 
-                if (IsPicture(_transfer?.Kind))
-                {
-                    FrameRefused(ScreenFrames.TooBig, now);
-                    TransferOver(now, failed: false);
-                    break;
-                }
-
-                _transferFailures = TransferTries;
-                TransferOver(now, failed: true);
                 break;
         }
     }
@@ -426,17 +447,11 @@ public sealed class BoardSession
         }
 
         _log.LogWarning("controller {Thing}: it did not keep the transfer ({Result})", ThingId, result);
-        if (result == DoneResult.Unusable && IsNews(_transfer?.Kind))
+        // refused for good: a firmware on any answer but a CRC that did not hold, which goes again; the rest only when unusable
+        bool refused = _transfer?.Kind == TransferKind.Firmware ? result != DoneResult.CrcMismatch : result == DoneResult.Unusable;
+        string firmwareWords = result == DoneResult.Unsigned ? BoardFirmware.Unsigned : BoardFirmware.NotAnApp;
+        if (refused && NotTaken(ScreenFrames.Unusable, firmwareWords, now))
         {
-            NewsSent();
-            TransferOver(now, failed: false);
-            return;
-        }
-
-        if (result == DoneResult.Unusable && IsPicture(_transfer?.Kind))
-        {
-            FrameRefused(ScreenFrames.Unusable, now);
-            TransferOver(now, failed: false);
             return;
         }
 
@@ -446,6 +461,33 @@ public sealed class BoardSession
         }
 
         TransferOver(now, failed: true);
+    }
+
+    /// <summary>
+    /// The controller will not take what the transfer carries, and sending it again changes nothing: the news is taken as sent, the
+    /// picture as refused (pictureProblem), the firmware as refused (firmwareWords). False for the wiring, which has no such end.
+    /// </summary>
+    private bool NotTaken(string pictureProblem, string firmwareWords, DateTimeOffset now)
+    {
+        if (IsNews(_transfer?.Kind))
+        {
+            NewsSent();
+        }
+        else if (IsPicture(_transfer?.Kind))
+        {
+            FrameRefused(pictureProblem, now);
+        }
+        else if (_transfer?.Kind == TransferKind.Firmware)
+        {
+            FirmwareRefused(firmwareWords, now);
+        }
+        else
+        {
+            return false;
+        }
+
+        TransferOver(now, failed: false);
+        return true;
     }
 
     /// <summary>A frame, or the settings of a screen the controller draws itself: what one display shows.</summary>
@@ -473,7 +515,7 @@ public sealed class BoardSession
         {
             DateTimeOffset now = Now;
             _parts.Frames.Shows(ThingId, _frameDevice, _frameCrc, now);
-            _parts.Frames.Draws(ThingId, _frameDevice, new ScreenDrawing(_transfer?.Kind == TransferKind.Screen, _built.ContainsKey(_frameDevice)));
+            _parts.Frames.Draws(ThingId, _frameDevice, new ScreenDrawing(_transfer?.Kind == TransferKind.Screen, _built.ContainsKey(_frameDevice), HeldKey(_frameDevice)));
             _parts.Live.Publish(new LiveEvent(LiveKind.Screen, Thing.OwnerId, ThingId, _frameDevice, LiveScreen.Shown, _frameCrc.ToString("x8"), now));
             _frameFailures = 0;
             // new settings, or a frame: the controller has none of what it was sent for the screen before
@@ -485,10 +527,31 @@ public sealed class BoardSession
             NewsSent();
             _frameFailures = 0;
         }
+        else if (_transfer?.Kind == TransferKind.Firmware && _firmware is not null)
+        {
+            // whole, its signature held, its slot set to start next: the controller restarts into it, on trial
+            _firmware.Update.Wrote();
+            _firmwareChanged = true;
+            _firmwareWritten = true;
+            _log.LogInformation("controller {Thing}: firmware {Version} is written, it restarts into it", ThingId, _firmware.Update.Version);
+        }
 
         _transfer = null;
         _stage = TransferStage.None;
     }
+
+    /// <summary>The firmware going would not be taken (the controller's words for why): sending it again changes nothing.</summary>
+    private void FirmwareRefused(string words, DateTimeOffset now)
+    {
+        if (_firmware is not null)
+        {
+            _firmware.Update.Refuse(words, now);
+            _firmwareChanged = true;
+        }
+    }
+
+    /// <summary>A firmware to send: one waits for the controller (Pump sends none once one is written in this session).</summary>
+    private bool FirmwareWanted => _firmware is not null && !_firmware.Update.Over;
 
     /// <summary>The display will not take the picture drawn last: none is sent to it until another is drawn.</summary>
     private void FrameRefused(string problem, DateTimeOffset now)
@@ -503,6 +566,15 @@ public sealed class BoardSession
         {
             _frameFailures = _frameFailedCrc == _frameCrc ? _frameFailures + 1 : 1;
             _frameFailedCrc = _frameCrc;
+        }
+        else if (failed && _transfer?.Kind == TransferKind.Firmware)
+        {
+            _firmwareFailures++;
+            if (_firmwareFailures >= TransferTries && _firmware is not null)
+            {
+                _firmware.Update.Fail($"It did not get through in {TransferTries} tries: send it again.", now);
+                _firmwareChanged = true;
+            }
         }
         else if (failed)
         {
@@ -566,7 +638,10 @@ public sealed class BoardSession
         Pump(now);
     }
 
-    /// <summary>The server's next message, when none waits for its ACK: a transfer's DONE, the wishes, the wiring's START, a picture's START.</summary>
+    /// <summary>
+    /// The server's next message, when none waits for its ACK: a transfer's DONE, the wishes, the wiring's START, a firmware's START, a
+    /// picture's START - none more once a firmware is written: the controller restarts into it.
+    /// </summary>
     private void Pump(DateTimeOffset now)
     {
         if (_outbox.Busy || _ended)
@@ -590,28 +665,51 @@ public sealed class BoardSession
             return;
         }
 
-        if (_stage == TransferStage.None && WiringWanted && now >= _transferAfter)
+        if (_firmwareWritten)
         {
-            byte[] bytes = WiringBytes.Of(Thing.Wiring);
-            _wiringSent = Thing.WiringCrc;
-            _transferNumber = _transferNumber == byte.MaxValue ? (byte)1 : (byte)(_transferNumber + 1);
-            _transfer = new TransferSender(_transferNumber, TransferKind.Wiring, 0, bytes, Packets.ChunkFor(Mtu));
-            _stage = TransferStage.Starting;
-            _outbox.Put(PacketType.Start, Body(_transfer.Start().Write), _transfer);
-            SendMessage(now);
             return;
         }
 
-        if (_stage == TransferStage.None && WiringInStep && now >= _transferAfter && NextPicture() is { } next)
+        // a new transfer: none going, and the pause after the last one is over
+        if (_stage != TransferStage.None || now < _transferAfter)
+        {
+            return;
+        }
+
+        if (WiringWanted)
+        {
+            _wiringSent = Thing.WiringCrc;
+            StartTransfer(TransferKind.Wiring, 0, WiringBytes.Of(Thing.Wiring), now);
+            return;
+        }
+
+        if (FirmwareWanted)
+        {
+            // into the app slot it does not run from, checked by the key and the signature its START carries
+            FirmwareOut fw = _firmware!;
+            StartTransfer(TransferKind.Firmware, 0, fw.Bytes, now, fw.Key, fw.Signature);
+            fw.Update.Begin(now);
+            _firmwareChanged = true;
+            return;
+        }
+
+        if (WiringInStep && NextPicture() is { } next)
         {
             _frameDevice = next.Display.Device.Id;
             _frameCrc = next.Crc;
-            _transferNumber = _transferNumber == byte.MaxValue ? (byte)1 : (byte)(_transferNumber + 1);
-            _transfer = new TransferSender(_transferNumber, next.Kind, next.Display.Number, next.Bytes, Packets.ChunkFor(Mtu));
-            _stage = TransferStage.Starting;
-            _outbox.Put(PacketType.Start, Body(_transfer.Start().Write), _transfer);
-            SendMessage(now);
+            StartTransfer(next.Kind, next.Display.Number, next.Bytes, now);
         }
+    }
+
+    /// <summary>A new transfer, its START sent: a firmware's carries the key that signed it and its signature.</summary>
+    private void StartTransfer(TransferKind kind, byte device, byte[] bytes, DateTimeOffset now, byte[]? key = null, byte[]? signature = null)
+    {
+        _transferNumber = _transferNumber == byte.MaxValue ? (byte)1 : (byte)(_transferNumber + 1);
+        _transfer = new TransferSender(_transferNumber, kind, device, bytes, Packets.ChunkFor(Mtu));
+        _stage = TransferStage.Starting;
+        StartMessage start = _transfer.Start() with { Key = key, Signature = signature };
+        _outbox.Put(PacketType.Start, Body(start.Write), _transfer);
+        SendMessage(now);
     }
 
     /// <summary>
@@ -686,6 +784,9 @@ public sealed class BoardSession
     /// <summary>These bytes for a display failed TransferTries times: not again until others are drawn.</summary>
     private bool Failed(uint crc) => crc == _frameFailedCrc && _frameFailures >= TransferTries;
 
+    /// <summary>The key of the layout this controller's firmware holds for the display (its HELLO's), 0 when it holds none.</summary>
+    private uint HeldKey(string device) => _built.TryGetValue(device, out uint key) ? key : 0;
+
     /// <summary>Its firmware was built with this display's screen as it is laid out now: the controller draws it itself, from its settings.</summary>
     private bool DrawsItself(Display d, DrawnScreen? drawn) =>
         drawn?.Build is { } b && _built.TryGetValue(d.Device.Id, out uint key) && key == b.Key;
@@ -722,6 +823,10 @@ public sealed class BoardSession
                 // A new picture for one of its displays (the gateway passes only "drawn" on).
                 Pump(now);
                 break;
+            case LiveKind.Update:
+                // A firmware was sent to it over the air: KeepFirmware takes it, once none is going.
+                _firmwareLook = true;
+                break;
             case LiveKind.Key:
                 SendError(ErrorCode.WrongKey, "new key", bye: true);
                 await End(LinkEnd.KeyChanged);
@@ -745,9 +850,54 @@ public sealed class BoardSession
         // A new HELLO may have taken the controller already: then its link was ended there, and this session goes quietly.
         bool current = ReferenceEquals(_gateway.Table.ByThing(ThingId), this);
         _gateway.Table.Remove(this);
+        if (current && _firmware is not null && _firmware.Update.State == UpdateState.Sending)
+        {
+            // its next session sends it again, from the start; a session that took over already has it
+            _firmware.Update.Wait("The link ended while it was sent: it goes again once the controller is back.");
+            await _parts.Firmware.Keep(_firmware.Update, Now);
+        }
+
+        _firmware = null;
         if (reason is not null && current)
         {
             await _parts.Gone.Handle(Thing, Link, reason);
+        }
+    }
+
+    /// <summary>
+    /// What became of the firmware going is kept, and the panel told - its progress at most once a FirmwareGap; once none is going,
+    /// the one waiting for the controller, when one may be, is taken (BoardFirmware.Next).
+    /// </summary>
+    private async Task KeepFirmware()
+    {
+        if (_ended)
+        {
+            return;
+        }
+
+        DateTimeOffset now = Now;
+        if (_firmware is not null && _firmwareChanged && (_firmware.Update.State != UpdateState.Sending || now - _firmwareKept >= FirmwareGap))
+        {
+            _firmwareChanged = false;
+            _firmwareKept = now;
+            await _parts.Firmware.Keep(_firmware.Update, now);
+        }
+
+        if (_firmware is not null && !_firmwareChanged && _firmware.Update.State is not (UpdateState.Waiting or UpdateState.Sending))
+        {
+            // written, refused or failed: over for this session
+            _firmware = null;
+        }
+
+        if (_firmwareLook && _firmware is null && !_firmwareWritten)
+        {
+            _firmwareLook = false;
+            _firmware = await _parts.Firmware.Next(Thing, now);
+            _firmwareFailures = 0;
+            if (_firmware is not null)
+            {
+                Pump(now);
+            }
         }
     }
 

@@ -342,10 +342,14 @@ public sealed class UdpGateway : BackgroundService
         }
     }
 
-    /// <summary>The news a session acts on: a wish, a new wiring, a new key, the controller removed, a new picture for one of its displays.</summary>
+    /// <summary>
+    /// The news a session acts on: a wish, a new wiring, a new key, the controller removed, a new picture for one of its
+    /// displays, a firmware sent to it over the air.
+    /// </summary>
     private static bool ForSessions(LiveEvent e) =>
         e.Kind == LiveKind.Wish || e.Kind == LiveKind.Wiring || e.Kind == LiveKind.Key || e.Kind == LiveKind.Removed
-        || (e.Kind == LiveKind.Screen && e.Name == LiveScreen.Drawn);
+        || (e.Kind == LiveKind.Screen && e.Name == LiveScreen.Drawn)
+        || (e.Kind == LiveKind.Update && e.Value == UpdateView.StateWord(UpdateState.Waiting));
 
     /// <summary>A packet to a controller: to its address, or into a FORWARD of its gateway's session.</summary>
     public void SendTo(BoardPath path, byte[] packet)

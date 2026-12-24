@@ -1,6 +1,6 @@
 // owl_proto's checks that need no server: the known answers of CRC32,
-// CRC-16, HKDF and AES-GCM, the setup line, the wiring, LZ4 and a frame read
-// a byte at a time; and owl_built's: a screen built in, its settings, its
+// CRC-16, HKDF, AES-GCM, SHA-256 and a firmware's signature (P-256), the setup
+// line, a signer, the wiring, LZ4 and a frame read a byte at a time; and owl_built's: a screen built in, its settings, its
 // picture from a node's values. Prints one line per failure and the count;
 // exit 0 when all pass. BUILD.BAT runs it before the PC board.
 #include <stdio.h>
@@ -123,6 +123,58 @@ int main(void)
     check(data[0] == 0 && data[15] == 0, "gcm opens to zeros");
     tag[3] ^= 1;
     check(!owl_port_open(key, nonce, NULL, 0, data, 16, tag), "gcm refuses a changed tag");
+
+    // SHA-256, FIPS 180-2's "abc": at once and in parts
+    uint8_t digest[32];
+    owl_port_sha256((const uint8_t *)"abc", 3, digest);
+    hex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", want, 32);
+    check(memcmp(digest, want, 32) == 0, "sha-256 of abc");
+    owl_port_sha256_begin();
+    owl_port_sha256_add((const uint8_t *)"a", 1);
+    owl_port_sha256_add((const uint8_t *)"bc", 2);
+    owl_port_sha256_end(digest);
+    check(memcmp(digest, want, 32) == 0, "sha-256 in parts");
+
+    // a firmware's signature (docs/PROTOCOL.md 12): the key the server derives from the pepper 0..31 and its
+    // signature of 1000 bytes (i * 7 + 3), made by .NET as the server makes them - the server's tests have
+    // the same (FirmwareSignerTests)
+    static uint8_t firmware[1000];
+    for (int i = 0; i < 1000; i++) {
+        firmware[i] = (uint8_t)(i * 7 + 3);
+    }
+    uint8_t signer_key[OWL_PUBLIC_KEY];
+    uint8_t signature[OWL_SIGNATURE];
+    hex("04e68ecc30a38c9d6b74ecc59c6a2a9da8fd2d56af8d46e1bedc2155b1209e21db2b7cca31926534dd3d28eae78aea5651eb82ca519079e36822fd4835022ead4b",
+        signer_key, OWL_PUBLIC_KEY);
+    hex("b57aca9ad08f3a49cec02b09f380f8c9d4a963e331ad0d1e957e58ad3e3b8c8b7969bae410def0d68fa637ba6cc634a5faf9f0b5fb67a338af9aea7ad06f7647",
+        signature, OWL_SIGNATURE);
+    owl_port_sha256(firmware, sizeof firmware, digest);
+    hex("1e9bc38cbf860b9ec31918b065f9b52476c549a782e0e7990bed8ce3868d2371", want, 32);
+    check(memcmp(digest, want, 32) == 0, "a firmware's sha-256");
+    check(owl_port_verify(signer_key, digest, signature), "a firmware's signature holds");
+    firmware[500] ^= 1;
+    owl_port_sha256(firmware, sizeof firmware, digest);
+    check(!owl_port_verify(signer_key, digest, signature), "a firmware changed: its signature does not hold");
+    firmware[500] ^= 1;
+    owl_port_sha256(firmware, sizeof firmware, digest);
+    signature[10] ^= 0x40;
+    check(!owl_port_verify(signer_key, digest, signature), "a changed signature does not hold");
+    signature[10] ^= 0x40;
+    signer_key[40] ^= 1;
+    check(!owl_port_verify(signer_key, digest, signature), "another key: the signature does not hold");
+    signer_key[40] ^= 1;
+
+    // its signer: the first 16 bytes of its key's SHA-256, as 22 characters of base64url
+    uint8_t signer[OWL_SIGNER];
+    owl_port_sha256(signer_key, OWL_PUBLIC_KEY, digest);
+    hex("f3cbc3005f2d7485e84f3b82cffa1448", want, OWL_SIGNER);
+    check(memcmp(digest, want, OWL_SIGNER) == 0, "a signer's fingerprint");
+    check(owl_signer_parse("88vDAF8tdIXoTzuCz_oUSA", signer) && memcmp(signer, want, OWL_SIGNER) == 0, "a signer reads");
+    char signer_text[23];
+    owl_signer_text(signer, signer_text);
+    check(strcmp(signer_text, "88vDAF8tdIXoTzuCz_oUSA") == 0, "a signer as text");
+    check(!owl_signer_parse("88vDAF8tdIXoTzuCz_oUS", signer) && !owl_signer_parse("88vDAF8tdIXoTzuCz_oU+A", signer),
+          "a signer that does not read");
 
     // a packet sealed and opened again, its header read back
     uint8_t packet[OWL_MAX_PACKET];
@@ -370,6 +422,25 @@ int main(void)
     owl_built_draw(&board_frame.picture, board_work, board_out, 320 * 16, board_put, NULL);
     check(board_due && board_at == 320 * 240 && twin_rgba != NULL && memcmp(twin_rgba, board_rgba, sizeof board_rgba) == 0,
           "the twin's picture is the controller's, pixel for pixel");
+
+    // where the panel's screen editor lays its marks: each cell of the grid, and each tile where the controller draws it
+    static int16_t cells[2048];
+    const int cells_n = twin_cells(cells, 2048);
+    static owl_plan board_plan;
+    owl_screen_plan(&board_frame.picture, &board_plan);
+    const int grid = cells[0] * cells[1];
+    bool cells_same = cells_n == 3 + grid * 4 + board_plan.tile_n * 8 && cells[2] == board_plan.tile_n;
+    for (int i = 0; cells_same && i < board_plan.tile_n; i++) {
+        const int16_t *t = &cells[3 + grid * 4 + i * 8];
+        int16_t r[4];
+        owl_screen_cell(&board_frame.picture, t[0], t[1], t[2], t[3], r);
+        const int16_t *first = &cells[3 + (t[1] * cells[0] + t[0]) * 4];
+        cells_same = t[4] == board_plan.x0[i] && t[5] == board_plan.y0[i] && t[6] == board_plan.x1[i] && t[7] == board_plan.y1[i] &&
+                     r[0] == t[4] && r[1] == t[5] && r[2] == t[6] && r[3] == t[7] && first[0] == t[4] && first[1] == t[5];
+    }
+    check(cells_n > 0 && cells[0] == board_frame.picture.columns && cells[1] == board_frame.picture.rows && cells_same,
+          "the twin says where each cell and each tile stands, as the controller draws them");
+    check(twin_cells(cells, 8) == 0, "the cells: none into too small a room");
     owl_built_forget(&board_run);
 
     check(twin_value("climate", "temperature", "23.4", later) == 1 && twin_due(later, 1) == 1, "a value that changes: drawn again");

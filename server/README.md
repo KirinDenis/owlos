@@ -173,6 +173,11 @@ network's job (a proxy in front, the provider's filters).
   development, environment variables on a server.
 - **Privacy**: activity keeps an address for `Privacy:KeepDays` (30), then
   erases it; last_seen is written at most once a minute.
+- **Firmware over the air**: a controller takes one only when this server's
+  firmware key signed it (section 6, ../docs/PROTOCOL.md 12). The key is made
+  from the pepper and lives in memory only; no build sees it. A board learns
+  whose key it takes over the USB cable only, so a setup line given out opens a
+  session but sends no firmware, and a copy of the database signs none.
 
 ## 4. The admin API - protected three times
 
@@ -241,13 +246,13 @@ numbers, and the person's wishes.
 
 ```
 GET    /api/things                                        -> [thing]
-POST   /api/things             {name, chip}               -> 201 {thing, token, setupLine}  (the token and the line: this once)
+POST   /api/things             {name, chip}               -> 201 {thing, token, setupLine, signer}  (the token and the line: this once)
 GET    /api/things/cards                                  -> [{thing, properties}]         (the list's cards; properties in the wiring's order)
 GET    /api/things/strips?hours=24                        -> [{thing, online, spans}]      (when each was online)
 GET    /api/things/{id}                                   -> {thing, properties}
 PATCH  /api/things/{id}        {name}                     -> 200
 DELETE /api/things/{id}                                   -> 200 (its properties, history, links and displays too)
-POST   /api/things/{id}/token                             -> {thing, token, setupLine}     (the old ones end at once)
+POST   /api/things/{id}/token                             -> {thing, token, setupLine, signer}  (the old ones end at once)
 PUT    /api/things/{id}/properties/{driver}/{name} {value} -> the property, its wish set
 GET    /api/things/{id}/readings/{driver}/{name}?hours=24 -> [{at, value}]                (oldest first)
 GET    /api/things/{id}/series?hours=24&points=48[&driver=&name=] -> [{driver, name, type, unit, points}]
@@ -255,7 +260,7 @@ GET    /api/things/{id}/wiring                            -> what is wired to it
 PUT    /api/things/{id}/wiring {chip, devices}            -> the wiring; 400 bad_wiring with each problem
 GET    /api/things/{id}/links?days=7                      -> when it was online, how it dropped, restarts, where it was
 GET    /api/catalog                                       -> the chips (every pin), the drivers and the boards, for the wiring
-GET    /api/live                                          -> server-sent events: values, online, offline, wishes, wirings, displays
+GET    /api/live                                          -> server-sent events: values, online, offline, wishes, wirings, displays, builds, updates
 ```
 
 A thing: `{id, name, board, firmware, chip, created, lastSeen, online,
@@ -362,8 +367,70 @@ PUT    /api/things/{id}/screens/{device} {dashboardId, timeZone} -> the display 
 GET    /api/things/{id}/screens/{device}/picture.png      -> the picture it is sent, as a PNG
 GET    /api/things/{id}/screens/{device}/built.bin        -> the screen as a firmware holds it: its layout, then its settings
 GET    /api/things/{id}/screens/{device}/twin             -> what the panel's twin draws it from: {wiring, screen, values, histories, properties, online, now}
+POST   /api/things/{id}/screens/{device}/draft {name, columns, tiles} -> the twin's bytes for a screen not saved, with {layout, held, gone}
 GET    /api/things/{id}/screens/build.h                   -> the C header of its displays' screens, for firmware/BUILD.BAT (OWL_BUILT)
 ```
+
+**Firmware**: the server builds a controller's OWLOS firmware with its
+displays' screens built in (../docs/ARCHITECTURE.md 11.4); the panel writes it
+over USB, or the server sends it over the air:
+
+```
+POST   /api/things/{id}/builds                            -> a build: queued, or done at once when the same inputs were built before
+GET    /api/things/{id}/builds                            -> {can, why, builds, signer, air, update}: whether this server builds, its 10 last builds, over the air
+GET    /api/builds/{id}                                   -> how the build stands
+GET    /api/builds/{id}/log                               -> what it says, as server-sent events: "log" (whole lines), then "end" (the build)
+GET    /api/builds/{id}/{file}                            -> once it is done: manifest.json and the parts it names
+POST   /api/builds/{id}/send                              -> an update: over the air to its controller, in the controller's session
+```
+
+A build: `{id, thing, chip, version, state, cached, size, error, commit,
+dirty, ahead, created, started, finished}` - `state` one of `queued`,
+`running`, `done`, `failed`; `version` what the firmware says it runs,
+OWLOS's version and the first 12 signs of the build's key
+(`0.1.0+3fa2c1d09e8b`); `ahead` the builds that go before a queued one;
+`commit` the sources' commit, `""` when they are not in git, and `dirty`
+whether what a build reads differs from it. The key is a SHA-256 of the
+sources' files (../firmware: the top's build files, `main/`, `components/`),
+the chip, ESP-IDF's version and the screens' header (`build.h`). The same key
+is built once: asked again, it is `done` at once with `cached` true, and
+costs nothing. The rest wait for the one builder, oldest first, and a build
+the server stopped in the middle of waits again at the next start. A person
+has one build on its way (409 `conflict`) and `Firmware:PerDay` in 24 hours
+(429 `rate_limited`); `Firmware:Queue` builds wait at most, everyone's (429).
+A controller with no chip, or with no display to build in, is 409
+`conflict`; a server that builds no firmware answers 503 `no_builds`, with
+why. A log's events carry the byte the next one starts at as their id, so
+an EventSource opened again goes on from where it was; a person follows 4
+logs at once at most. The files are only those of a finished build:
+`manifest.json` and the `.bin` parts it names (404 else).
+
+**Over the air** (../docs/PROTOCOL.md 12), a done build goes to its controller
+in the controller's own session, signed by this server's firmware key: ECDSA
+on P-256 made from the pepper (HKDF, `owlos firmware key v1`), so the pepper
+is still the one secret to back up, and the same pepper gives the same key - a
+controller given it once takes this server's firmware for good. Its signer, the
+first 16 bytes of the SHA-256 of the public key as 22 characters of base64url,
+is `signer` in the builds list and in a new controller's or a new key's answer;
+the panel hands it to the board over USB with the setup line, or once it has
+written a build. A board says it in every HELLO, and `air` is whether it is
+this server's. A build goes only to my own controller (404 else) that is
+online, of the build's chip, given this server's signer and running another
+firmware, with none on its way to it already - 409 `conflict` with why, else.
+An update: `{id, build, thing, version, from, state, size, sent, words,
+created, started, finished}` - `state` one of `waiting` (for the controller's
+session, 10 minutes at most), `sending`, `written` (the controller has it
+whole, its signature held, and restarts into it), `running` (it came back with
+it), `went_back` (it came back with the firmware it had: the new one did not
+reach the server within 5 minutes, or restarted on the way, and the controller
+went back to its other slot), `refused` (the controller would not take it) and
+`failed` (3 tries did not get it through, it waited too long, or the build's
+files are gone); `words` say why for the last three, and `sent` is the bytes
+the controller has. `update` in the builds list is the controller's last one.
+The live event `update` carries its state as `value`, its id as `name` and
+`sent` as `driver`, at most once a second while it goes. One that was going
+when the link ended waits again, and goes from its start once the controller
+is back.
 
 A display: `{thingId, thingName, online, device, title, driver, driverTitle,
 width, height, round, mono, dashboardId, timeZone, timeZoneKnown, state,
@@ -397,6 +464,21 @@ wiring, the layout, its settings, and the values and histories - and `""` when
 the server draws the screen. The page reads `twin` again only when that
 version changes; the controller's own values come with the live events.
 
+The panel's screen editor (`screen.html`, ../docs/ARCHITECTURE.md 11.4) draws
+a screen before it is saved: `draft` takes a dashboard as `PUT
+/api/dashboards/{id}` does and answers what `twin` would for the display
+showing it, with the same rules (400 `bad_dashboard`, the first problem with
+its tile's number) and 24 tiles at most (400) - but a tile whose value is gone
+(its controller no longer here, or no such value now) is drawn as the display
+draws it, and `gone` says the first of them as a save would refuse it (`null`
+when there is none): a screen saved before its value went opens in the editor.
+Nothing of it is saved, drawn for the display or sent to its controller. `layout` is the layout's key, in
+hex (11.2: the grid and each tile's kind and place, not its words or its
+values), and `held` the one the controller's firmware holds: `""` when it holds
+none, `null` when the controller has not said since the server started. The
+same key, and the screen as saved goes to the controller as settings; another,
+and the server draws it until the controller is built again.
+
 ## 7. The database
 
 PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`:
@@ -405,7 +487,8 @@ PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`
   (`'active'`, `'admin'`, `'float'`) with CHECK constraints, the indexes the
   queries need. Tables: users, identities, sessions, tokens, bans, activity,
   admin_totp, login_locks, things, thing_properties, readings, thing_links,
-  dashboards, screens.
+  dashboards, screens, firmware_builds (a build's record outlives its
+  controller: who built what).
 - **All times are UTC** (the clock gives UtcNow; Npgsql keeps `timestamptz`
   and refuses another offset).
 - **One store a port** (EfUsers, EfThings, EfReadings, ...): singletons that
@@ -451,14 +534,32 @@ PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`
   that draws. So a server build needs a C compiler besides the .NET 9 SDK.
 - **RUN.BAT** starts the database, then the server in Development on 8845
   (`RUN.BAT 8846`: on 8846), the controllers' UDP on the same number, with
-  the pages of `web\` and its files in `data\`.
+  the pages of `web\` and its files in `data\`, and the repository's
+  `firmware\` as the sources it builds firmware from.
+- **The server's firmware builds** (../docs/ARCHITECTURE.md 11.4):
+  `Firmware:Sources` names the firmware folder, and the server runs its
+  build script - `BUILD.BAT` on Windows, `build.sh` elsewhere - with
+  ESP-IDF 5.5 (`Firmware:Idf`, `Firmware:IdfTools`; empty:
+  `esp\v5.5\esp-idf` and `.espressif` in the home folder of the server's
+  account), one build at a time, `Firmware:Minutes` at most each. The
+  script sees the system's environment only (PATH, the temp and home
+  folders, ...), never the server's settings, and `OWL_BUILT` and
+  `OWL_BDIR` tell it where the screens are and where it builds. In
+  `Firmware:Work` (empty: `data\firmware\`): a build folder per chip,
+  kept between builds (the first build of a chip compiles ESP-IDF, minutes;
+  the next ones what changed), the screens of each key, every finished build
+  by its key, and the logs. Settings without `Firmware:Sources`: the panel
+  says the server builds no firmware.
 - **Unit tests** (`tests/Owlos.Tests`): every use case with the ports in
   memory and a clock that moves when told - accounts, lockout, the guard,
   the admin, things, reports, wishes, the history, the clean-up, wirings and
   the catalog, dashboards, the displays' drawing and frames - the protocol
   (every message, the sealing), the UDP gateway end to end with fake boards
-  (sessions, wishes, transfers, children, a display's frames), and the
-  server's own pieces (authentication, CSRF, headers, body limits).
+  (sessions, wishes, transfers, children, a display's frames), the
+  firmware's builds (the queue, the cache, the limits, the builder with a
+  stand-in for BUILD.BAT: its environment, its files, its log, a build too
+  long) and the server's own pieces (authentication, CSRF, headers, body
+  limits).
 - **ServerRig** (`tests/ServerRig`): the whole server, built and started on a
   free port against `owlos_test` (never `owlos`: it empties its database
   first), with settings of its own only. It checks the start's refusals, the
@@ -472,7 +573,9 @@ PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`
   ../firmware/pc, when Visual Studio's C++ tools are there: its wiring, a
   wish, its display's picture pixel for pixel, 15 in 100 packets lost, a
   screen it draws itself with the server's settings, another controller's
-  value and the histories, and that screen's twin for the panel), the
+  value and the histories, and that screen's twin for the panel), a firmware
+  build with a stand-in for BUILD.BAT and ESP-IDF (its log as it is made, its
+  files, the same inputs at once, another person's 404s), the
   admin with key, address and TOTP, and at the end reads every table back:
   no address typed and no board's token is anywhere in the database or the
   log. It prints PASS / FAIL a check and stops only the server it started.
@@ -498,5 +601,8 @@ of each one's links, a day of readings) for the strips and the graphs, lays
 out the Home dashboard, and
 gives the hall's displays their pictures: its 480x320 panel shows Home, its
 round one and the living room's OLED the clock, at this machine's time. The
-garage says goodbye a minute in; the workshop was never set up. Ctrl+C ends
-it all.
+garage says goodbye a minute in; the workshop was never set up. **Build** on
+a controller's page builds a real firmware, with this computer's ESP-IDF 5.5
+and the repository's `firmware\`, in `data\firmware-demo\`, which stays
+between its starts: the first build of a chip compiles ESP-IDF, minutes, and
+a build made before comes at once. Ctrl+C ends it all.

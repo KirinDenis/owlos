@@ -1,6 +1,6 @@
-# The OWLOS firmware's 4 MB: two app slots, so a firmware can later come over the network (OTA) and a bad
-# one is never the only one. NVS holds the setup line, the WiFi and the wiring (up to 12 KB, written twice
-# over while it changes). The flasher takes every offset from the build's flash_args, never typed by hand.
+# The OWLOS firmware's 4 MB: two app slots, so a firmware can come over the network (OTA, docs/PROTOCOL.md
+# 12) and a bad one is never the only one. NVS holds the setup line, the WiFi, the signer and the wiring (up
+# to 12 KB, written twice over while it changes). The flasher takes every offset from the build's flash_args, never typed by hand.
 # Name,   Type, SubType, Offset,   Size
 nvs,      data, nvs,     0x9000,   0x10000
 otadata,  data, ota,     0x19000,  0x2000

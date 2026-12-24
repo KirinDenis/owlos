@@ -246,6 +246,80 @@ namespace Owlos.Infrastructure.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Owlos.Domain.FirmwareUpdate", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("BuildId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("build_id");
+
+                    b.Property<DateTimeOffset>("Created")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created");
+
+                    b.Property<DateTimeOffset?>("Finished")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("finished");
+
+                    b.Property<string>("From")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("from_version");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("owner_id");
+
+                    b.Property<long>("Sent")
+                        .HasColumnType("bigint")
+                        .HasColumnName("sent");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size");
+
+                    b.Property<DateTimeOffset?>("Started")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("started");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("state");
+
+                    b.Property<Guid>("ThingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("thing_id");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("version");
+
+                    b.Property<string>("Words")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("words");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerId");
+
+                    b.HasIndex("ThingId", "Created")
+                        .HasDatabaseName("firmware_updates_thing");
+
+                    b.ToTable("firmware_updates", null, t =>
+                        {
+                            t.HasCheckConstraint("firmware_updates_state", "state IN ('waiting', 'sending', 'written', 'running', 'went_back', 'refused', 'failed')");
+                        });
+                });
+
             modelBuilder.Entity("Owlos.Domain.OneTimeToken", b =>
                 {
                     b.Property<byte[]>("Hash")
@@ -514,6 +588,14 @@ namespace Owlos.Infrastructure.Data.Migrations
                     b.Property<Guid>("OwnerId")
                         .HasColumnType("uuid")
                         .HasColumnName("owner_id");
+
+                    b.Property<string>("Signer")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(22)
+                        .HasColumnType("character varying(22)")
+                        .HasDefaultValue("")
+                        .HasColumnName("signer");
 
                     b.Property<byte[]>("TokenHash")
                         .IsRequired()
@@ -875,6 +957,15 @@ namespace Owlos.Infrastructure.Data.Migrations
                 });
 
             modelBuilder.Entity("Owlos.Domain.FirmwareBuild", b =>
+                {
+                    b.HasOne("Owlos.Domain.User", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Owlos.Domain.FirmwareUpdate", b =>
                 {
                     b.HasOne("Owlos.Domain.User", null)
                         .WithMany()

@@ -692,7 +692,7 @@ public sealed class MemoryThings : IThings
         {
             if (_things.TryGetValue(thing.Id, out Thing? stored))
             {
-                stored.Introduced(thing.Chip, thing.Firmware, thing.Board, thing.Mac, thing.LastReset, thing.LastSeen!.Value);
+                stored.Introduced(thing.Chip, thing.Firmware, thing.Board, thing.Mac, thing.LastReset, thing.Signer, thing.LastSeen!.Value);
                 stored.TakeHello(thing.HelloBoot, thing.HelloCount);
                 stored.Runs(thing.BoardWiringCrc);
             }
@@ -1088,5 +1088,125 @@ public sealed class MemoryScreens : IScreens
         }
 
         return Task.CompletedTask;
+    }
+}
+
+public sealed class MemoryFirmwareUpdates : IFirmwareUpdates
+{
+    private readonly Dictionary<Guid, FirmwareUpdate> _u = [];
+    private readonly object _lock = new();
+
+    private static FirmwareUpdate Copy(FirmwareUpdate u) => new(u.Id, u.OwnerId, u.ThingId, u.BuildId, u.Version, u.From, u.State, u.Size, u.Sent,
+                                                                u.Words, u.Created, u.Started, u.Finished);
+
+    public Task Add(FirmwareUpdate update)
+    {
+        lock (_lock)
+        {
+            _u.Add(update.Id, Copy(update));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task Save(FirmwareUpdate update)
+    {
+        lock (_lock)
+        {
+            if (!_u.ContainsKey(update.Id))
+            {
+                throw new InvalidOperationException("an update saved that was never added");
+            }
+
+            _u[update.Id] = Copy(update);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>For the tests: an update as it is kept now.</summary>
+    public FirmwareUpdate? ById(Guid id)
+    {
+        lock (_lock)
+        {
+            return _u.TryGetValue(id, out FirmwareUpdate? u) ? Copy(u) : null;
+        }
+    }
+
+    public Task<FirmwareUpdate?> LastOf(Guid thingId)
+    {
+        lock (_lock)
+        {
+            FirmwareUpdate? last = _u.Values.Where(u => u.ThingId == thingId).OrderByDescending(u => u.Created).FirstOrDefault();
+            return Task.FromResult(last is null ? null : Copy(last));
+        }
+    }
+}
+
+public sealed class MemoryFirmwareBuilds : IFirmwareBuilds
+{
+    private readonly Dictionary<Guid, FirmwareBuild> _b = [];
+    private readonly object _lock = new();
+
+    private static FirmwareBuild Copy(FirmwareBuild b) => new(b.Id, b.OwnerId, b.ThingId, b.Chip, b.Key, b.Version, b.Commit, b.Dirty, b.State, b.Cached,
+                                                              b.Size, b.Error, b.Created, b.Started, b.Finished);
+
+    public Task Add(FirmwareBuild build)
+    {
+        lock (_lock)
+        {
+            _b.Add(build.Id, Copy(build));
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task Save(FirmwareBuild build)
+    {
+        lock (_lock)
+        {
+            if (!_b.ContainsKey(build.Id))
+            {
+                throw new InvalidOperationException("a build saved that was never added");
+            }
+
+            _b[build.Id] = Copy(build);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<FirmwareBuild?> ById(Guid id)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_b.TryGetValue(id, out FirmwareBuild? b) ? Copy(b) : null);
+        }
+    }
+
+    public Task<IReadOnlyList<FirmwareBuild>> Of(Guid thingId, int limit)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlyList<FirmwareBuild>>(_b.Values.Where(b => b.ThingId == thingId).OrderByDescending(b => b.Created)
+                .Take(limit).Select(Copy).ToList());
+        }
+    }
+
+    public Task<IReadOnlyList<FirmwareBuild>> Unfinished()
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlyList<FirmwareBuild>>(_b.Values.Where(b => b.State is BuildState.Queued or BuildState.Running)
+                .OrderBy(b => b.Created).Select(Copy).ToList());
+        }
+    }
+
+    public Task<int> CountSince(Guid ownerId, DateTimeOffset since)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_b.Values.Count(b => b.OwnerId == ownerId && b.Created >= since && !b.Cached));
+        }
     }
 }

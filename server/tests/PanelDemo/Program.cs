@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -29,6 +30,9 @@ using Owlos.Server.Startup;
 // before the start is made up (DemoHistory), so the strip and the graphs have a
 // past; the Home dashboard is laid out, and the hall's displays show it and the
 // clock; the bedroom's board gets a firmware built with its screen, and draws it itself.
+// Build on a controller's page builds a real firmware with this computer's ESP-IDF;
+// the boards were given this server's signer, so Send it over the air sends it to
+// one (docs/PROTOCOL.md 12), which restarts into it and comes back with it.
 // Ctrl+C, or stopping the preview, ends it all: the server lives in this
 // process.
 
@@ -108,6 +112,11 @@ Dictionary<string, string?> settings = new Dictionary<string, string?>
     ["Boards:Bind"] = "127.0.0.1",
     ["Boards:PublicHost"] = "127.0.0.1",
     ["Boards:PingSeconds"] = "10",
+    // The firmware's Build (docs/ARCHITECTURE.md 11.4) builds from the repository's own sources with this
+    // computer's ESP-IDF, in a folder of the demo's own that stays between its starts: the chips' build
+    // folders are kept, and a build made before comes at once.
+    ["Firmware:Sources"] = Path.GetFullPath(Path.Combine(root, "..", "firmware")),
+    ["Firmware:Work"] = Path.Combine(root, "data", "firmware-demo"),
 };
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -144,12 +153,15 @@ await File.WriteAllTextAsync(Path.Combine(run, "demo.txt"), $"The panel demo's p
 // -- the house: each controller added and wired, as a person does it in the panel ----
 JsonSerializerOptions web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 List<DemoThing> things = new List<DemoThing>();
+// whose firmware the boards take over the air: this server's, as a board set up over USB from the panel is given it
+string signer = "";
 foreach (DemoController c in DemoHouse.Controllers)
 {
     HttpResponseMessage added = await Must(http.PostAsJsonAsync("/api/things", new { name = c.Name, chip = c.Chip }), "add " + c.Name);
     using JsonDocument doc = JsonDocument.Parse(await added.Content.ReadAsStringAsync());
     Guid id = doc.RootElement.GetProperty("thing").GetProperty("id").GetGuid();
     string line = doc.RootElement.GetProperty("setupLine").GetString() ?? "";
+    signer = doc.RootElement.GetProperty("signer").GetString() ?? "";
     if (c.Devices.Count > 0)
     {
         await Must(http.PutAsJsonAsync($"/api/things/{id}/wiring", new WiringRequest(c.Chip, c.Devices), web), "wire " + c.Name);
@@ -170,6 +182,7 @@ async Task<BoardClient> StartBoard(DemoThing t)
     BoardClient board = t.C.Via is null
         ? new BoardClient(line, setup, await UdpWay.To(line.Host, line.Port), seed: t.C.Last)
         : boards[t.C.Via].Child(line, setup);
+    board.Signer = Base64Url.DecodeFromChars(signer);
     board.Rssi = (sbyte)t.C.Rssi;
     board.Ip = new byte[] { 192, 168, 1, t.C.Last };
     DemoController controller = t.C;

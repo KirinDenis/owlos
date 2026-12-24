@@ -36,6 +36,7 @@ public static class InfrastructureServices
         services.AddSingleton<IDashboards, EfDashboards>();
         services.AddSingleton<IScreens, EfScreens>();
         services.AddSingleton<IFirmwareBuilds, EfFirmwareBuilds>();
+        services.AddSingleton<IFirmwareUpdates, EfFirmwareUpdates>();
         // The controllers' secrets, sealed under a key from the pepper (SealedBoardKeys).
         services.AddSingleton<IBoardKeys, SealedBoardKeys>();
         // The drivers and the chips, beside the server (CatalogFiles): read once, at the first use - the start checks it.

@@ -57,7 +57,7 @@ public sealed class GatewayRig : IAsyncDisposable
     {
         BoardParts parts = new BoardParts(H.BoardHello(), new BoardDeclare(H.A), new BoardReport(H.ReportThing()),
                                           new BoardPing(H.ReportThing(), H.Links), new BoardGone(H.A, H.Links), new BoardWiring(H.A),
-                                          H.Things, H.Frames, Harness.Catalog, H.Live, H.Clock, NullLoggerFactory.Instance);
+                                          H.BoardFirmware(), H.Things, H.Frames, Harness.Catalog, H.Live, H.Clock, NullLoggerFactory.Instance);
         BoardsOptions options = new BoardsOptions { Bind = "127.0.0.1", Port = port, PingSeconds = 1 };
         Gateway = new UdpGateway(parts, Options.Create(options), H.ThingsOptions, H.Live, H.Links, NullLogger<UdpGateway>.Instance);
         await Gateway.StartAsync(CancellationToken.None);

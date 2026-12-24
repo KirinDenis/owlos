@@ -153,6 +153,29 @@ static int base64url_digit(char c)
     return -1;
 }
 
+/** count base64url characters into exactly size bytes, the bits past them dropped; false when one is not base64url. */
+static bool base64url_bytes(const char *text, size_t count, uint8_t *out, size_t size)
+{
+    uint32_t bits = 0;
+    int held = 0;
+    size_t made = 0;
+    for (size_t i = 0; i < count; i++) {
+        int d = base64url_digit(text[i]);
+        if (d < 0) {
+            return false;
+        }
+        bits = (bits << 6) | (uint32_t)d;
+        held += 6;
+        if (held >= 8) {
+            held -= 8;
+            if (made < size) {
+                out[made++] = (uint8_t)(bits >> held);
+            }
+        }
+    }
+    return made == size;
+}
+
 /** The next word of a line: its start and length; 0 at the end. */
 static size_t word(const char **at, const char **start)
 {
@@ -225,24 +248,31 @@ bool owl_setup_parse(const char *line, owl_setup *out)
     }
 
     // 43 base64url characters: 258 bits, of which the first 256 are the secret.
+    return base64url_bytes(w[4], 43, out->secret, OWL_SECRET);
+}
+
+bool owl_signer_parse(const char *text, uint8_t out[OWL_SIGNER])
+{
+    // 22 base64url characters: 132 bits, of which the first 128 are the fingerprint
+    return strlen(text) == 22 && base64url_bytes(text, 22, out, OWL_SIGNER);
+}
+
+void owl_signer_text(const uint8_t signer[OWL_SIGNER], char out[23])
+{
+    static const char Digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     uint32_t bits = 0;
     int held = 0;
-    size_t made = 0;
-    for (size_t i = 0; i < 43; i++) {
-        int d = base64url_digit(w[4][i]);
-        if (d < 0) {
-            return false;
-        }
-        bits = (bits << 6) | (uint32_t)d;
-        held += 6;
-        if (held >= 8) {
-            held -= 8;
-            if (made < OWL_SECRET) {
-                out->secret[made++] = (uint8_t)(bits >> held);
-            }
+    size_t n = 0;
+    for (int i = 0; i < OWL_SIGNER; i++) {
+        bits = (bits << 8) | signer[i];
+        held += 8;
+        while (held >= 6) {
+            held -= 6;
+            out[n++] = Digits[(bits >> held) & 63];
         }
     }
-    return made == OWL_SECRET;
+    out[n++] = Digits[(bits << (6 - held)) & 63];   // the last 4 bits, and two zero bits after them
+    out[n] = 0;
 }
 
 void owl_id_text(const uint8_t id[OWL_ID], char out[33])

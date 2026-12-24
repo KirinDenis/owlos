@@ -1,9 +1,10 @@
 // A controller (thing.html?id=...): first its state and since when, and what
 // needs the person; then its values now with their day under each, its
-// wiring; beside them its week online, its health, its settings
-// (docs/ARCHITECTURE.md 7). Values and states change live.
+// wiring; beside them its week online, its health, the firmware this server
+// builds for it, its settings (docs/ARCHITECTURE.md 7, 11.4). Values, states
+// and builds change live.
 
-import { h, fill, byId, icon } from "../dom.js";
+import { h, fill, byId, icon, busyButton } from "../dom.js";
 import { api, ApiError } from "../api.js";
 import * as fmt from "../format.js";
 import * as live from "../live.js";
@@ -13,6 +14,7 @@ import { shell, title, say } from "../shell.js";
 import { catalog } from "../catalog.js";
 import { stateOf, badge, since, bars, deviceProblem } from "../state.js";
 import { mountWiring } from "../wiring.js";
+import { mountBuilds } from "../builds.js";
 import { ask, showLine } from "../dialog.js";
 import { usbWorks, USB_NEEDS } from "../usb/can.js";
 
@@ -44,9 +46,10 @@ const tiles = new Map();
 const heads = new Map();
 const view = {};
 let wiringCard = null;
+let buildsCard = null;
 const timers = new Map();
 
-const CARD = { load: loadCard, draw: () => { drawHead(); refreshValues(); wiringCard.show(wiring, card.thing); drawHealth(); drawSettings(); } };
+const CARD = { load: loadCard, draw: () => { drawHead(); refreshValues(); wiringCard.show(wiring, card.thing); drawHealth(); buildsCard.show(card.thing); drawSettings(); } };
 const WIRING = { load: loadWiring, draw: () => { wiringCard.show(wiring, card.thing); drawValues(); } };
 const CONNECTION = { load: loadConnection, draw: () => { drawHead(); drawConnection(); drawHealth(); } };
 const SERIES = { load: loadSeries, draw: () => refreshValues() };
@@ -78,6 +81,7 @@ async function start() {
   wiringCard.show(wiring, card.thing);
   drawConnection();
   drawHealth();
+  buildsCard.show(card.thing);
   drawSettings();
   listen();
 }
@@ -153,6 +157,7 @@ function build() {
   view.wiring = h("section", { class: "owl-card", "aria-label": "Wiring" });
   view.connection = section("Connection", `the last ${WEEK_DAYS} days`);
   view.health = section("Health");
+  view.firmware = section("Firmware", "built by this server");
   view.settings = section("Settings");
   wiringCard = mountWiring(view.wiring, {
     thingId: id,
@@ -163,6 +168,7 @@ function build() {
       drawValues();
     },
   });
+  buildsCard = mountBuilds(view.firmware.body, { thingId: id, cat });
   fill(main,
     h("nav", { "aria-label": "Where you are" },
       h("ol", { class: "breadcrumb owl-small mb-2" },
@@ -172,7 +178,7 @@ function build() {
     view.problems,
     h("div", { class: "owl-phi" },
       h("div", { class: "owl-stack" }, view.connect, view.values.el, view.wiring),
-      h("div", { class: "owl-stack" }, view.connection.el, view.health.el, view.settings.el)));
+      h("div", { class: "owl-stack" }, view.connection.el, view.health.el, view.firmware.el, view.settings.el)));
 }
 
 function away(text) {
@@ -187,11 +193,6 @@ function openLink() {
   return conn && conn.links.length > 0 && !conn.links[0].ended ? conn.links[0] : null;
 }
 
-function chipTitle(chipId) {
-  const chip = cat.chip(chipId);
-  return chip ? chip.title : chipId;
-}
-
 // -- the head: its state first ---------------------------------------------------------------
 
 function drawHead() {
@@ -200,7 +201,7 @@ function drawHead() {
   view.crumb.textContent = t.name;
   const st = stateOf(t);
   const open = openLink();
-  const facts = [chipTitle(t.chip), t.board, t.firmware ? `firmware ${t.firmware}` : null].filter((x) => x).join(" · ");
+  const facts = [cat.chipTitle(t.chip), t.board, t.firmware ? `firmware ${t.firmware}` : null].filter((x) => x).join(" · ");
   fill(view.head,
     h("h2", { class: "owl-head-state" }, badge(st)),
     h("span", { class: "owl-muted" }, st.key === "fault" && open ? `online for ${fmt.span((Date.now() - new Date(open.began)) / 1000)}` : since(t, open && open.began)),
@@ -240,19 +241,17 @@ function connectCard() {
       return;
     }
     asking = true;
-    usb.classList.add("disabled");
-    usb.setAttribute("aria-disabled", "true");
+    busyButton(usb, true);
     try {
       const { setUpOverUsb } = await import("../usb/setup.js");
       const r = await api.post(`/api/things/${id}/token`);
       card.thing = r.thing;
-      setUpOverUsb({ thing: r.thing, line: r.setupLine, chips: cat.chips, onPage: true });
+      setUpOverUsb({ thing: r.thing, line: r.setupLine, chips: cat.chips, onPage: true, signer: r.signer });
     } catch (err) {
       say(err.message);
     } finally {
       asking = false;
-      usb.classList.remove("disabled");
-      usb.removeAttribute("aria-disabled");
+      busyButton(usb, false);
     }
   });
   fill(c.body,
@@ -544,7 +543,7 @@ function drawSettings() {
       card.thing = r.thing;
       drawHead();
       showLine("The new setup line", "Give it to the controller: this is the only time it is shown.", r.setupLine,
-        usbWorks() ? { usb: async () => (await import("../usb/setup.js")).setUpOverUsb({ thing: r.thing, line: r.setupLine, chips: cat.chips, onPage: true }) } : {});
+        usbWorks() ? { usb: async () => (await import("../usb/setup.js")).setUpOverUsb({ thing: r.thing, line: r.setupLine, chips: cat.chips, onPage: true, signer: r.signer }) } : {});
     } catch (err) {
       say(err.message);
     }
@@ -675,7 +674,20 @@ function listen() {
       away("This controller was deleted.");
     }
   });
-  live.onAgain(() => later("all", () => again(CARD, WIRING, CONNECTION, SERIES), 100));
+  live.on("build", (e) => {
+    if (e.thing === id && !gone) {
+      later("builds", () => buildsCard.heard(), 200);
+    }
+  });
+  live.on("update", (e) => {
+    if (e.thing === id && !gone) {
+      buildsCard.heardUpdate(e);
+    }
+  });
+  live.onAgain(() => {
+    later("all", () => again(CARD, WIRING, CONNECTION, SERIES), 100);
+    buildsCard.again();
+  });
   // The ages and the "for" words grow; the day's graphs and the week's strip are read again now and then.
   setInterval(() => {
     if (!gone) {

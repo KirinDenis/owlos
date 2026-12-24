@@ -72,14 +72,17 @@ export async function detect(port, say) {
   }
 }
 
-/* The panel's firmware for a chip (firmware/BUILD.BAT puts it in /firmware/<chip>/): { version, family,
+/* The panel's firmware for a chip (firmware/BUILD.BAT puts it in /firmware/<chip>/), or the one in the folder
+ * from names - a build of the server's, /api/builds/<id> (docs/ARCHITECTURE.md 11.4): { version, family,
  * fileArray, bytes }. Every part is fetched before anything is written: a missing one touches nothing.
- * missing: true when the panel has no firmware for that chip. */
-export async function firmwareFor(chip) {
-  const dir = `/firmware/${encodeURIComponent(chip)}`;
+ * missing: true when there is no such firmware. */
+export async function firmwareFor(chip, from = "") {
+  const dir = from || `/firmware/${encodeURIComponent(chip)}`;
   const got = await fetch(`${dir}/manifest.json`, { cache: "no-cache" });
   if (!got.ok) {
-    const why = new Error(got.status === 404 ? `The panel has no firmware for the ${chip} yet.` : `The panel answered ${got.status} for the firmware.`);
+    const why = new Error(got.status === 404
+      ? (from ? "The server has no such firmware: build it again." : `The panel has no firmware for the ${chip} yet.`)
+      : `The panel answered ${got.status} for the firmware.`);
     why.missing = got.status === 404;
     throw why;
   }

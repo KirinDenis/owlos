@@ -15,5 +15,5 @@ idf_component_register(
     INCLUDE_DIRS "."
     PRIV_INCLUDE_DIRS "${built}"
     REQUIRES owl_proto
-    PRIV_REQUIRES owl_built nvs_flash esp_wifi esp_netif esp_event lwip esp_timer esp_driver_gpio esp_driver_ledc
+    PRIV_REQUIRES owl_built nvs_flash esp_wifi esp_netif esp_event lwip esp_timer esp_driver_gpio esp_driver_ledc app_update
                   esp_driver_rmt esp_driver_spi esp_driver_uart esp_driver_tsens esp_adc hal esp_hw_support)

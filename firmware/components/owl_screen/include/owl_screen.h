@@ -131,5 +131,9 @@ typedef struct {
 
 void owl_screen_plan(const owl_picture *p, owl_plan *plan);
 
+/* where cells x, y of the grid stand on the glass, w by h of them, as owl_screen_plan places a tile there:
+ * x0 y0 x1 y1 in whole pixels, x1 and y1 past the last. The panel's screen editor lays its marks on them */
+void owl_screen_cell(const owl_picture *p, int x, int y, int w, int h, int16_t out[4]);
+
 /* draws the rows of the picture that fall in the strip cv */
 void owl_screen_strip(canvas_t *cv, const owl_picture *p, const owl_plan *plan);

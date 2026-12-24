@@ -23,9 +23,10 @@ BUILD.BAT esp32 COM5      build, write it to the board on COM5, then show its lo
 - **A folder a chip**: each chip builds in `build_<chip>` with its own
   `sdkconfig`, so building another chip rebuilds nothing. The settings come
   from `sdkconfig.defaults` (every chip) and `sdkconfig.defaults.<chip>` (that
-  chip alone; only the S2 has one, section 4). A chip's `sdkconfig` keeps what
-  it was made with: after changing a defaults file, delete
-  `build_<chip>\sdkconfig` and the next build makes it again.
+  chip alone; only the S2 has one, section 4). A chip's `sdkconfig` is made
+  from them once, and keeps what it was made with; so BUILD.BAT keeps the
+  defaults it was made from (`defaults.used` in the build folder), and when a
+  defaults file has changed since, it says so and makes the `sdkconfig` again.
 - **Warnings stop it**: the IDF builds with `-Werror=all`, so a warning in
   these files is an error.
 - **For the panel**: a build that comes right is copied to
@@ -39,6 +40,16 @@ BUILD.BAT esp32 COM5      build, write it to the board on COM5, then show its lo
   builds in `build_<chip>_built` and is not copied for the panel: it belongs
   to that controller alone. Without it, `main/built/built_screens.h` holds
   no screens, and none of the drawing's code or fonts is linked.
+- **Built by the server** (../docs/ARCHITECTURE.md 11.4): the OWLOS server
+  runs this same BUILD.BAT for a person's controller, with `OWL_BUILT` and
+  `set OWL_BDIR=<folder>`, a build folder of its own (absolute) in place of
+  `build_<chip>`, its `sdkconfig` in it. Beside `built_screens.h` it writes
+  `built_id.h`, so the firmware says which build it is: `0.1.0+3fa2c1d09e8b`,
+  OWLOS's version and the first signs of the build's key
+  (`main/build_id.h`), in its HELLO and over USB. A firmware built by hand
+  says `0.1.0`. Off Windows the server runs `build.sh`, which does what
+  BUILD.BAT does with ESP-IDF's `export.sh`: written, but not run yet, for
+  want of an ESP-IDF on Linux here.
 
 ## 2. Onto a board
 
@@ -52,10 +63,12 @@ BUILD.BAT esp32 COM5      build, write it to the board on COM5, then show its lo
   by hand: the bootloader (0x1000 on the ESP32 and the S2, 0x0 on the others),
   the partition table at 0x8000, the OTA data at 0x19000, the firmware at
   0x20000. The flash's mode, speed and size in a board's header are kept.
+- **Over the air**, from the controller's page, once the panel has given the
+  board this server's signer over USB (section 6).
 - **4 MB of flash** at least (`partitions.csv`): NVS for the WiFi, the setup
-  line and the wiring; two app slots of 1.9 MB, so a firmware can later come
-  over the network and a bad one is never the only one. Each chip's firmware
-  takes about half a slot.
+  line, the signer and the wiring; two app slots of 1.9 MB - a firmware over
+  the air goes into the one the board does not run, so a bad one is never the
+  only one. Each chip's firmware takes about half a slot.
 
 ## 3. The code
 
@@ -64,7 +77,7 @@ main/
   main.c        the owl task: the link to the server, the wiring, the devices' rounds
   net.c         the WiFi and the UDP socket; finds the server by its name
   console.c     the USB console (../docs/PROTOCOL.md 11)
-  store.c       NVS: the WiFi, the setup line, the wiring
+  store.c       NVS: the WiFi, the setup line, the signer, the wiring
   devices.c     the drivers: sensors, buttons, relays, LEDs, a buzzer, a servo; PWM, RMT, ADC
   sensors.c     DHT11/22, DS18B20, BME280/BMP280, SHT3x, BH1750, CCS811, HDC1080, ADS1015/1115
   i2c_bus.c     I2C on any two pins, set at run time
@@ -81,7 +94,9 @@ components/owl_built/
                 controller's own devices - plain C, the same on the PC
 pc/             owl_proto on Windows: owltest (its checks, no server needed), owlpc
                 (a controller with made-up devices, against a real server; --screen FILE:
-                built with that screen) and owlpreview (the screens drawn into PNGs)
+                built with that screen; --signer TEXT --ota FILE: it takes a firmware over
+                the air into FILE, --ota-back: and goes back from it) and owlpreview (the
+                screens drawn into PNGs)
 twin/           the panel's twin of a screen a controller draws itself: owl_built, owl_screen,
                 owl_gfx and the node built to WebAssembly, into ../server/web/twin (twin/README.md)
 ```
@@ -105,10 +120,10 @@ The static memory as built, before the heap:
 
 | Chip | Static RAM in use | Note |
 |---|---|---|
-| ESP32 | DRAM 42 %, IRAM 83 % | |
-| ESP32, a screen built in | DRAM 49 %, IRAM 89 % | the fonts take 100 KB of flash: 48 % of its slot stays free |
+| ESP32 | DRAM 43 %, IRAM 83 % | |
+| ESP32, a screen built in | DRAM 51 %, IRAM 89 % | the fonts take 100 KB of flash: 47 % of its slot stays free |
 | ESP32-C3 | DRAM 53 % | |
-| ESP32-S2 | 90 % of the RAM it shares between code and data | the heap also gets the bootloader's RAM after start |
+| ESP32-S2 | 91 % of the RAM it shares between code and data | the heap also gets the bootloader's RAM after start |
 
 The S2 has 320 KB of SRAM for the code that runs from RAM and the data
 together, so `sdkconfig.defaults.esp32s2` keeps the WiFi's code in flash; the
@@ -123,6 +138,12 @@ static RAM (9.9 KB), and takes 22.5 KB of heap for one strip while it draws
 ## 5. What is checked, and what is not
 
 - Built for all five chips with ESP-IDF 5.5.
+- A firmware over the air: owltest checks the SHA-256 and the signature with
+  the PC's own crypto against what the server's .NET signs; the server's tests
+  send one to the C# board over UDP (taken, gone back, refused), and the rig
+  sends a server build to owlpc, which takes it whole, restarts into it and
+  comes back with it (running), and with `--ota-back` comes back with the old
+  one (went back). On the ESP32 the OTA and the trial are built, not yet run.
 - `pc\BUILD.BAT` builds owl_proto on the PC and runs its checks; the server's
   rig (`server/tests/ServerRig`) runs owlpc against the whole server: HELLO
   to goodbye, values, wishes, a wiring, a display's frames.
@@ -131,7 +152,46 @@ static RAM (9.9 KB), and takes 22.5 KB of heap for one strip while it draws
   colour.
 - The panel's USB setup was walked through in a browser against a made-up
   port: the board's answers, the WiFi, online, the errors.
-- **Not yet run on a board.** The drivers, the displays, the WiFi and the
-  USB console were written to the parts' datasheets and the ESP-IDF API and
-  built, but no board has run them yet: the first boards will show what the
+- Built by the server (../server/README.md) in the panel demo, with ESP-IDF
+  5.5 on Windows: a controller's first ESP32 build took 3:40 (all 1064
+  steps), one after its screen changed 0:23 (its screens, main.c, console.c
+  and the link), and the same inputs again came at once; the firmware holds
+  the version that names its build. The write of a server build was walked
+  through against a made-up port up to its Write button, and refuses a board
+  set up as another controller. `build.sh` has not run yet.
+- **Not yet run on a board.** The drivers, the displays, the WiFi, the USB
+  console and the OTA were written to the parts' datasheets and the ESP-IDF API
+  and built, but no board has run them yet: the first boards will show what the
   datasheets left out.
+
+## 6. Over the air
+
+A controller takes a new firmware from its server by a transfer
+(../docs/PROTOCOL.md 12), and only one its server signed.
+
+- **The signer**: whose firmware it takes - the first 16 bytes of the SHA-256
+  of the server's firmware key, as 22 characters of base64url. The panel gives
+  it over the USB cable as it sets the board up, and once it has written a
+  build to it: `OWLOS SET {"signer":"..."}`. It is kept in NVS (`signer`),
+  `OWLOS GET` says it, and `OWLOS FORGET` erases it with the rest. Nothing
+  that comes over the network changes it. A board with no signer says zeros in
+  its HELLO, and takes no firmware.
+- **The transfer**: the START names the key and the signature; a key whose
+  fingerprint is not the signer, or a firmware bigger than the slot, is refused
+  there. The bytes go into the app slot the board does not run as they come
+  (`esp_ota_write`), hashed on the way; nothing is held in RAM. At the DONE
+  the signature must hold (ECDSA P-256, mbedTLS) and ESP-IDF must take the
+  slot as an app for this chip; then the slot starts next, and the board
+  restarts into it 2 s after its ACK.
+- **On trial** (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`): a new firmware
+  starts as `ESP_OTA_IMG_PENDING_VERIFY` and says so in its log. Its first
+  WELCOME makes it stay (`esp_ota_mark_app_valid_cancel_rollback`). If none
+  comes in 5 minutes it marks itself bad and restarts, and the bootloader
+  starts the slot it came from; any restart before the WELCOME - a crash, the
+  power, the watchdog - goes back the same way. A firmware's START while on
+  trial first makes the one it runs stay: ESP-IDF begins no new slot while
+  the running one is still on trial.
+- **The bootloader** checks the slots with the rollback on. Its size and the
+  room it leaves free: ESP32 0x66d0 (8 %), ESP32-S2 0x5650 (23 %), ESP32-S3
+  0x52c0 (35 %), ESP32-C3 0x52d0 (35 %), ESP32-C6 0x5860 (31 %). The ESP32's
+  is the tightest: a bootloader option that grows it is measured first.

@@ -7,6 +7,8 @@ REM Everything the server needs is said here, explicitly - it searches for nothi
 REM   the environment  Development (Owlos.Server\appsettings.Development.json over appsettings.json)
 REM   the site's pages Site:Web = the web\ folder beside this file
 REM   its files        Data:Dir = the data\ folder beside this file
+REM   the firmware     Firmware:Sources = the firmware\ folder of the repository, which the server builds
+REM                    with ESP-IDF 5.5 where firmware\BUILD.BAT finds it
 REM   the secrets      the user-secrets, outside the repository (tools\secrets.ps1 makes what is missing)
 REM   the database     the portable PostgreSQL in .pgdev\ (DB.BAT start), started here
 cd /d %~dp0
@@ -19,4 +21,4 @@ if errorlevel 1 (
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\secrets.ps1" ensure
 start "" http://localhost:%PORT%/
-dotnet run --project Owlos.Server -c Release -- --environment Development --urls http://localhost:%PORT% --Site:Url http://localhost:%PORT% --Boards:Port %PORT% --Site:Web "%~dp0web" --Data:Dir "%~dp0data"
+dotnet run --project Owlos.Server -c Release -- --environment Development --urls http://localhost:%PORT% --Site:Url http://localhost:%PORT% --Boards:Port %PORT% --Site:Web "%~dp0web" --Data:Dir "%~dp0data" --Firmware:Sources "%~dp0..\firmware"

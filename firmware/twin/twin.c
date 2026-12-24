@@ -201,3 +201,40 @@ TWIN const uint8_t *twin_draw(void)
     s_run.again = false;
     return s_rgba;
 }
+
+TWIN int twin_cells(int16_t *out, int most)
+{
+    const owl_picture *p = &s_frame.picture;
+    if (out == NULL || p->w <= 0 || p->h <= 0 || p->tiles == NULL) {
+        return 0;
+    }
+    const int columns = p->columns > 0 ? p->columns : 1;
+    const int rows = p->rows > 0 ? p->rows : 1;
+    static owl_plan plan;
+    owl_screen_plan(p, &plan);
+    const int n = 3 + columns * rows * 4 + plan.tile_n * 8;
+    if (n > most) {
+        return 0;
+    }
+    int at = 0;
+    out[at++] = (int16_t)columns;
+    out[at++] = (int16_t)rows;
+    out[at++] = (int16_t)plan.tile_n;
+    for (int y = 0; y < rows; y++) {
+        for (int x = 0; x < columns; x++) {
+            owl_screen_cell(p, x, y, 1, 1, &out[at]);
+            at += 4;
+        }
+    }
+    for (int i = 0; i < plan.tile_n; i++) {
+        out[at++] = p->tiles[i].x;
+        out[at++] = p->tiles[i].y;
+        out[at++] = p->tiles[i].w;
+        out[at++] = p->tiles[i].h;
+        out[at++] = plan.x0[i];
+        out[at++] = plan.y0[i];
+        out[at++] = plan.x1[i];
+        out[at++] = plan.y1[i];
+    }
+    return at;
+}

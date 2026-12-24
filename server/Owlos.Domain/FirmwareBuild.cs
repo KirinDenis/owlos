@@ -20,6 +20,9 @@ public sealed class FirmwareBuild
     /// <summary>As a controller's firmware label in its HELLO (40 at most), which the version becomes.</summary>
     public const int MaxVersion = 40;
 
+    /// <summary>The app a build makes, which a controller runs: what goes over the air, and over USB with the rest.</summary>
+    public const string AppFile = "owlos.bin";
+
     public const int MaxCommit = 40;
     public const int MaxError = 300;
 

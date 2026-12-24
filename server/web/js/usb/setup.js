@@ -10,11 +10,18 @@ import { Link } from "./link.js";
 import { detect, firmwareFor, flash } from "./flasher.js";
 
 const STEPS = ["Connect", "Firmware", "WiFi", "Online"];
+const WRITE_STEPS = ["Connect", "Firmware", "Started"];
 const LOG_LINES = 300;
 
 const wait = (ms) => new Promise((r) => {
   setTimeout(r, ms);
 });
+
+/* what a board without its setup line is told: the firmware alone gives it none */
+const SET_UP_FIRST = "set it up over USB first (Settings, Make a new key), then write this firmware.";
+
+/* the board's no without its "OWLOS ERR " (firmware/main/console.c) */
+const saidNo = (answer) => answer.slice("OWLOS ERR ".length);
 
 const WIFI_WORDS = {
   connected: "on the WiFi",
@@ -36,11 +43,17 @@ const SERVER_SAYS = {
 /**
  * The dialog. thing: the controller as the panel has it ({ id, name, chip }); line: its setup line, which
  * the page has only right after it was made. chips: the catalog's chips, to name the board's chip.
- * onPage: the dialog was opened on the controller's own page (no link to it then).
+ * onPage: the dialog was opened on the controller's own page (no link to it then). build: a firmware the server
+ * built for this controller ({ id, version, chip }, docs/ARCHITECTURE.md 11.4), written in place of the panel's.
+ * A build is only written: the board keeps its WiFi and its setup line, and starts it.
+ * signer: this server's (docs/PROTOCOL.md 12), handed to the board with its setup line, or once a build is
+ * written: from then on it takes this server's firmware over the air too, and no other's.
  */
-export function setUpOverUsb({ thing, line, chips, onPage = false }) {
-  const d = modal(`Set up ${thing.name} over USB`, { size: "modal-lg" });
-  const steps = h("ol", { class: "owl-setup-steps mb-3", "aria-label": "Steps" }, STEPS.map((s) => h("li", null, s)));
+export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = null, signer = "" }) {
+  const writeOnly = build !== null;
+  const names = writeOnly ? WRITE_STEPS : STEPS;
+  const d = modal(writeOnly ? `Write firmware ${build.version} to ${thing.name}` : `Set up ${thing.name} over USB`, { size: "modal-lg" });
+  const steps = h("ol", { class: "owl-setup-steps mb-3", "aria-label": "Steps" }, names.map((s) => h("li", null, s)));
   // the steps above say where the person is; a screen reader hears it from this heading, which takes the focus
   const heading = h("h3", { class: "visually-hidden", tabindex: "-1" });
   const content = h("div");
@@ -88,7 +101,7 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
         li.removeAttribute("aria-current");
       }
     });
-    heading.textContent = `Step ${n + 1} of ${STEPS.length}: ${STEPS[n]}`;
+    heading.textContent = `Step ${n + 1} of ${names.length}: ${names[n]}`;
     heading.focus({ preventScroll: true });
   }
 
@@ -117,6 +130,18 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
       link = null;
       await l.close();
     }
+  }
+
+  /* the step stops here, the board let go: the words say why, and Connect can be pressed again */
+  async function stopHere(go, words) {
+    await letGoOfLink();
+    tell(words, true);
+    go.disabled = false;
+  }
+
+  function chipTitle(id) {
+    const c = chips.find((x) => x.id === id);
+    return c ? c.title : id;
   }
 
   // -- 1. Connect: which board is on the cable, and what runs on it ------------------------------------
@@ -157,9 +182,7 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
       await link.open();
       who = await link.hello(4);
     } catch (e) {
-      await letGoOfLink();
-      tell(e.message, true);
-      go.disabled = false;
+      await stopHere(go, e.message);
       return;
     }
     let chip = "";
@@ -167,6 +190,12 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
       chip = who.chip;
       mac = who.mac;
       say(`OWLOS ${who.version} on an ${chip}, ${mac}`);
+      if (writeOnly && !(await isThisOne(go))) {
+        return;
+      }
+    } else if (writeOnly) {
+      await stopHere(go, `No OWLOS on this board yet, so it has no WiFi and no setup line: ${SET_UP_FIRST}`);
+      return;
     } else {
       await letGoOfLink();
       tell("No OWLOS on it: asking its chip...");
@@ -175,49 +204,80 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
         mac = rom.mac;
         const known = chips.find((c) => !c.partner && c.title === rom.name);
         if (!known) {
-          tell(`This board is an ${rom.name}: OWLOS does not run on that chip. ` +
-            `It runs on ${chips.filter((c) => !c.partner).map((c) => c.title).join(", ")}.`, true);
-          go.disabled = false;
+          await stopHere(go, `This board is an ${rom.name}: OWLOS does not run on that chip. ` +
+            `It runs on ${chips.filter((c) => !c.partner).map((c) => c.title).join(", ")}.`);
           return;
         }
         chip = known.id;
       } catch (e) {
-        tell("The board did not answer. Hold its BOOT button down, press RESET (EN) once, let BOOT go, then Connect again. " +
-          `(${e.message})`, true);
-        go.disabled = false;
+        await stopHere(go, "The board did not answer. Hold its BOOT button down, press RESET (EN) once, let BOOT go, then Connect again. " +
+          `(${e.message})`);
         return;
       }
     }
     await firmwareStep(chip, who);
   }
 
-  // -- 2. Firmware: the panel's, unless the board runs it already ----------------------------------------
+  /* only the firmware goes on: the board must be the one set up as this controller, or another's screens go on it */
+  async function isThisOne(go) {
+    const c = await link.config();
+    const mine = thing.id.replace(/-/g, "").toLowerCase();
+    if (c && c.id && c.id.toLowerCase() !== mine) {
+      await stopHere(go, `This board is set up as another controller, not ${thing.name}: plug in ${thing.name}'s own board.`);
+      return false;
+    }
+    if (c && !c.setup) {
+      await stopHere(go, `This board has no setup line yet: ${SET_UP_FIRST}`);
+      return false;
+    }
+    return true;
+  }
+
+  // -- 2. Firmware: the panel's or the server's build, unless the board runs it already ------------------
 
   async function firmwareStep(chip, who) {
     step(1);
-    const title = (chips.find((c) => c.id === chip) || { title: chip }).title;
-    const other = thing.chip && thing.chip !== chip
+    const title = chipTitle(chip);
+    if (build && build.chip !== chip) {
+      const built = chipTitle(build.chip);
+      await letGoOfLink();
+      fill(content, h("p", { class: "text-danger" },
+        `This firmware is for the ${built}, and this board is an ${title}: nothing is written. Build one for its own chip.`));
+      buttons();
+      return;
+    }
+    const other = !writeOnly && thing.chip && thing.chip !== chip
       ? h("p", { class: "alert alert-warning py-2" },
-        `${thing.name} was added as an ${(chips.find((c) => c.id === thing.chip) || { title: thing.chip }).title}, and this board is an ${title}. ` +
+        `${thing.name} was added as an ${chipTitle(thing.chip)}, and this board is an ${title}. ` +
         "It gets the firmware for its own chip, and the panel takes the chip it says when it comes online: check its wiring's pins then.")
       : null;
     tell("");
     let fw = null;
     try {
-      fw = await firmwareFor(chip);
+      fw = build ? await firmwareFor(chip, `/api/builds/${build.id}`) : await firmwareFor(chip);
     } catch (e) {
-      if (who && e.missing) {
+      if (who && e.missing && !writeOnly) {
         fill(content, other, h("p", null, `It runs OWLOS ${who.version}. The panel has no firmware of its own for the ${title} to offer, so it keeps that.`));
         buttons(button("Go on", true, () => wifiStep()));
         return;
       }
       fill(content, other, h("p", { class: "text-danger" }, e.message),
-        e.missing ? h("p", { class: "owl-small owl-muted mb-0" }, `On the server's computer, firmware\\BUILD.BAT ${chip} builds it and puts it where the panel finds it.`) : null);
+        e.missing && !writeOnly ? h("p", { class: "owl-small owl-muted mb-0" }, `On the server's computer, firmware\\BUILD.BAT ${chip} builds it and puts it where the panel finds it.`) : null);
       buttons(button("Try again", true, () => firmwareStep(chip, who)));
       return;
     }
 
     const size = fmt.bytes(fw.bytes);
+    if (writeOnly) {
+      const same = who.version === fw.version;
+      fill(content,
+        h("p", null, same
+          ? `It runs this firmware already: OWLOS ${fw.version}.`
+          : `It runs OWLOS ${who.version}. Firmware ${fw.version} goes on it: ${size}, about a minute.`),
+        h("p", { class: "owl-small owl-muted mb-0" }, "Its WiFi and its setup line stay: it comes online by itself once it has started."));
+      buttons(button(same ? "Write it again" : `Write ${fw.version}`, true, () => write(fw, false)));
+      return;
+    }
     if (who) {
       const same = who.version === fw.version;
       fill(content, other,
@@ -278,7 +338,43 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
       connectStep();
       return;
     }
+    if (writeOnly) {
+      await startedStep(fw);
+      return;
+    }
     wifiStep();
+  }
+
+  // -- 3 (a build only written): it runs the firmware, with its own WiFi and setup line -------------------
+
+  async function startedStep(fw) {
+    step(2);
+    // this server's signer, so the next firmware can come over the air
+    let signed = null;
+    if (signer) {
+      try {
+        signed = await link.sendSet({ signer }, "OWLOS SET (this server's signer)");
+      } catch (err) {
+        say(err.message);
+      }
+    }
+    const c = await link.config();
+    await letGoOfLink();
+    tell(`${thing.name} runs firmware ${fw.version} now.`);
+    let air = null;
+    if (signer && signed === "OWLOS OK") {
+      air = h("p", null, "It takes this server's firmware over the air from now on: the next one can go from its page, without the cable.");
+    } else if (signer) {
+      air = h("p", { class: "text-warning-emphasis" }, `It did not take this server's signer (${signed ? saidNo(signed) : "no answer"}): ` +
+        "firmware goes to it over USB until it does.");
+    }
+    fill(content,
+      h("p", null, c && c.ssid
+        ? `It joins ${c.ssid} with its own setup line and comes online by itself, drawing its screens itself.`
+        : "It joins its WiFi with its own setup line and comes online by itself, drawing its screens itself."),
+      air,
+      h("p", { class: "owl-small owl-muted mb-0" }, "The cable can come out."));
+    buttons(button("Done", true, () => d.close()));
   }
 
   /* After a restart: the same port for a board behind a USB chip; a board on the chip's own USB comes
@@ -353,7 +449,11 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
       tell("Sending...");
       let answer = null;
       try {
-        answer = await link.sendSet({ ssid: ssid.value.trim(), pass: pass.value, line }, "OWLOS SET (the WiFi and the setup line, not shown)");
+        const set = { ssid: ssid.value.trim(), pass: pass.value, line };
+        if (signer) {
+          set.signer = signer;
+        }
+        answer = await link.sendSet(set, "OWLOS SET (the WiFi and the setup line, not shown)");
       } catch (err) {
         answer = null;
         say(err.message);
@@ -363,7 +463,7 @@ export function setUpOverUsb({ thing, line, chips, onPage = false }) {
         pass.value = "";
         onlineStep();
       } else if (answer) {
-        tell(`The board said no: ${answer.slice(10)}.`, true);
+        tell(`The board said no: ${saidNo(answer)}.`, true);
       } else {
         tell("The board did not answer: is the cable still in? Send again.", true);
       }

@@ -2,7 +2,10 @@ using Owlos.Domain;
 
 namespace Owlos.Application;
 
-/// <summary>GET /api/things/{id}/builds: whether this server builds firmware, and my controller's last builds, newest first.</summary>
+/// <summary>
+/// GET /api/things/{id}/builds: whether this server builds firmware, my controller's last builds, newest first, and how it
+/// stands with firmware over the air: this server's signer, whether it takes it, the last firmware sent to it.
+/// </summary>
 public sealed class ListBuilds
 {
     public const int Shown = 10;
@@ -10,12 +13,16 @@ public sealed class ListBuilds
     private readonly Accounts _accounts;
     private readonly IFirmwareBuilds _builds;
     private readonly IFirmwareBuilder _builder;
+    private readonly IFirmwareUpdates _updates;
+    private readonly FirmwareSigner _signer;
 
-    public ListBuilds(Accounts accounts, IFirmwareBuilds builds, IFirmwareBuilder builder)
+    public ListBuilds(Accounts accounts, IFirmwareBuilds builds, IFirmwareBuilder builder, IFirmwareUpdates updates, FirmwareSigner signer)
     {
         _accounts = accounts;
         _builds = builds;
         _builder = builder;
+        _updates = updates;
+        _signer = signer;
     }
 
     public async Task<Result<BuildList>> Handle(Authed me, Guid id)
@@ -34,6 +41,8 @@ public sealed class ListBuilds
             views.Add(BuildView.Of(b, unfinished));
         }
 
-        return Result<BuildList>.Success(new BuildList(unable is null, unable ?? "", views));
+        FirmwareUpdate? last = await _updates.LastOf(t.Id);
+        return Result<BuildList>.Success(new BuildList(unable is null, unable ?? "", views, _signer.Fingerprint, t.Signer == _signer.Fingerprint,
+                                                       last is null ? null : UpdateView.Of(last)));
     }
 }

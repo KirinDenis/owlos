@@ -23,7 +23,8 @@ public sealed record PropertyView(string Driver, string Name, string Type, strin
 public sealed record ThingCardView(ThingView Thing, IReadOnlyList<PropertyView> Properties);
 
 /// <summary>A thing with its token and its setup line - the only time they are shown.</summary>
-public sealed record ThingWithToken(ThingView Thing, string Token, string SetupLine);
+/// <summary>A thing with its new token and setup line, shown once; Signer, this server's, which the panel gives the controller over USB with its line (docs/PROTOCOL.md 12).</summary>
+public sealed record ThingWithToken(ThingView Thing, string Token, string SetupLine, string Signer);
 
 public sealed record ReadingView(DateTimeOffset At, double Value);
 
@@ -97,14 +98,16 @@ public sealed class EnrolThing
     private readonly IBoardKeys _keys;
     private readonly SetupLines _lines;
     private readonly Catalog _catalog;
+    private readonly FirmwareSigner _signer;
     private readonly ThingsOptions _options;
 
-    public EnrolThing(Accounts accounts, IBoardKeys keys, SetupLines lines, Catalog catalog, IOptions<ThingsOptions> options)
+    public EnrolThing(Accounts accounts, IBoardKeys keys, SetupLines lines, Catalog catalog, FirmwareSigner signer, IOptions<ThingsOptions> options)
     {
         _accounts = accounts;
         _keys = keys;
         _lines = lines;
         _catalog = catalog;
+        _signer = signer;
         _options = options.Value;
     }
 
@@ -137,7 +140,8 @@ public sealed class EnrolThing
         t.ChooseChip(chip);
         await _accounts.Things.Add(t);
         await _accounts.Log(me.User.Id, ThingActivity.Enrolled, caller, t.Id.ToString());
-        return Result<ThingWithToken>.Success(new ThingWithToken(ThingViews.Of(t, _accounts.Now, _options.Online), token, _lines.For(t.Id, token)));
+        return Result<ThingWithToken>.Success(new ThingWithToken(ThingViews.Of(t, _accounts.Now, _options.Online), token, _lines.For(t.Id, token),
+                                                                 _signer.Fingerprint));
     }
 }
 
@@ -258,13 +262,15 @@ public sealed class NewThingToken
     private readonly Accounts _accounts;
     private readonly IBoardKeys _keys;
     private readonly SetupLines _lines;
+    private readonly FirmwareSigner _signer;
     private readonly ThingsOptions _options;
 
-    public NewThingToken(Accounts accounts, IBoardKeys keys, SetupLines lines, IOptions<ThingsOptions> options)
+    public NewThingToken(Accounts accounts, IBoardKeys keys, SetupLines lines, FirmwareSigner signer, IOptions<ThingsOptions> options)
     {
         _accounts = accounts;
         _keys = keys;
         _lines = lines;
+        _signer = signer;
         _options = options.Value;
     }
 
@@ -281,7 +287,8 @@ public sealed class NewThingToken
         await _accounts.Things.Rekey(t);
         await _accounts.Log(me.User.Id, ThingActivity.NewToken, caller, t.Id.ToString());
         _accounts.Live.Publish(new LiveEvent(LiveKind.Key, t.OwnerId, t.Id, "", "", "", _accounts.Now));
-        return Result<ThingWithToken>.Success(new ThingWithToken(ThingViews.Of(t, _accounts.Now, _options.Online), token, _lines.For(t.Id, token)));
+        return Result<ThingWithToken>.Success(new ThingWithToken(ThingViews.Of(t, _accounts.Now, _options.Online), token, _lines.For(t.Id, token),
+                                                                 _signer.Fingerprint));
     }
 }
 

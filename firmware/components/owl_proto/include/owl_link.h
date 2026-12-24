@@ -1,7 +1,8 @@
 // A controller's side of the protocol (docs/PROTOCOL.md): HELLO until a
 // WELCOME, then the session - DECLARE when asked, REPORT and PING on their
 // clocks, SET and CONFIG carried out, a wiring, a display's frame or the
-// settings of a screen it draws itself taken in by a transfer. The C twin of server/tests/FakeBoard's BoardClient: the same
+// settings of a screen it draws itself taken in by a transfer, and a firmware
+// over the air its signer signed (docs/PROTOCOL.md 12). The C twin of server/tests/FakeBoard's BoardClient: the same
 // steps in the same order.
 //
 // One owner: the caller gives it every datagram (owl_link_packet) and calls
@@ -50,7 +51,19 @@ typedef struct {
     /** Its other controllers' values, its histories (docs/PROTOCOL.md 8.2, 8.3): as screen. NULL: a firmware with no screen of its own. */
     uint8_t (*screen_values)(void *ctx, uint8_t device, const uint8_t *bytes, size_t len);
     uint8_t (*screen_histories)(void *ctx, uint8_t device, const uint8_t *bytes, size_t len);
-    /** CONFIG with RESTART, once its ACK is sent. */
+    /**
+     * A firmware over the air (docs/PROTOCOL.md 12) begins: true when the slot it does not run from has
+     * room for size bytes, and is ready for them. NULL: a firmware that takes none.
+     */
+    bool (*firmware_begin)(void *ctx, uint32_t size);
+    /** Its next bytes, in order: false when the slot would not take them. */
+    bool (*firmware_write)(void *ctx, const uint8_t *bytes, size_t len);
+    /**
+     * Its end. keep - the bytes are whole and its signature holds: the slot is set to start next,
+     * OWL_DONE_KEPT once it is, else OWL_DONE_UNUSABLE (not an app for this chip). !keep: the slot is let go.
+     */
+    uint8_t (*firmware_end)(void *ctx, bool keep);
+    /** CONFIG with RESTART, once its ACK is sent; a firmware kept, a little after its ACK. */
     void (*restart)(void *ctx);
     /** Something happened, in a few words, for the log. */
     void (*said)(void *ctx, const char *what);
@@ -71,6 +84,7 @@ typedef struct {
     const char *firmware;
     const char *board;
     uint8_t mac[6];
+    uint8_t signer[OWL_SIGNER];  // the fingerprint of the key whose firmware it takes over the air; zeros: none
     uint32_t boot;
     uint8_t reset;
     uint16_t mtu;
@@ -136,12 +150,15 @@ typedef struct {
     uint16_t tr_next;
     uint32_t tr_filled;
     uint32_t tr_running;
-    bool tr_frame_good;
-    uint8_t *tr_bytes;          // a wiring's or a screen's bytes, or a frame's work memory
+    bool tr_good;               // a frame that reads, a firmware the slot takes
+    uint8_t *tr_bytes;          // a wiring's or a screen's bytes, or a frame's work memory; a firmware's go to its slot
+    uint8_t tr_key[OWL_PUBLIC_KEY];         // a firmware's: the key its START names, and its signature
+    uint8_t tr_signature[OWL_SIGNATURE];
     owl_frame frame;
     bool done_on;
     uint8_t done_transfer;
     uint8_t done_result;
+    uint64_t restart_due;       // a firmware kept: the restart into it, once a DONE sent again has its answer too; 0: none
 
     // what each display shows: the CRC32 of its frame, or of the settings of the screen it draws itself
     int display_count;
@@ -160,6 +177,7 @@ typedef struct {
     uint32_t wirings;
     uint32_t frames;
     uint32_t screens;
+    uint32_t firmwares;
 } owl_link;
 
 /** A link that has said nothing yet; then fill who it is and its hooks, and call owl_link_start. */

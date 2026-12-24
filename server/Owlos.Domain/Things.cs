@@ -19,6 +19,9 @@ public enum PropertyAccess { Read, Write }
 /// </summary>
 public sealed class Thing
 {
+    /// <summary>A signer as text (Signer): 22 characters of base64url, its 16 bytes.</summary>
+    public const int SignerLength = 22;
+
     public Guid Id { get; }
     public Guid OwnerId { get; }
     public string Name { get; private set; }
@@ -32,6 +35,12 @@ public sealed class Thing
     public string Chip { get; private set; } = "";
     /// <summary>Its WiFi MAC, "aa:bb:cc:dd:ee:ff".</summary>
     public string Mac { get; private set; } = "";
+    /// <summary>
+    /// Whose firmware it takes over the air, as its HELLO says (docs/PROTOCOL.md 12): the fingerprint of that key, 22
+    /// characters of base64url; "" when it takes none - a firmware before it, no second app slot, or no signer given it
+    /// over USB yet.
+    /// </summary>
+    public string Signer { get; private set; } = "";
     /// <summary>The last HELLO accepted: the thing's boot counter, and its HELLO count in that boot.</summary>
     public long HelloBoot { get; private set; }
     public long HelloCount { get; private set; }
@@ -74,6 +83,7 @@ public sealed class Thing
         c.KeyBox = t.KeyBox?.ToArray();
         c.Chip = t.Chip;
         c.Mac = t.Mac;
+        c.Signer = t.Signer;
         c.HelloBoot = t.HelloBoot;
         c.HelloCount = t.HelloCount;
         c.LastReset = t.LastReset;
@@ -139,13 +149,14 @@ public sealed class Thing
     }
 
     /// <summary>What the thing says of itself in its HELLO.</summary>
-    public void Introduced(string chip, string firmware, string board, string mac, string reset, DateTimeOffset now)
+    public void Introduced(string chip, string firmware, string board, string mac, string reset, string signer, DateTimeOffset now)
     {
         Chip = chip;
         Firmware = firmware;
         Board = board;
         Mac = mac;
         LastReset = reset;
+        Signer = signer;
         Heard(now);
     }
 

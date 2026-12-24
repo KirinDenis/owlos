@@ -63,6 +63,20 @@ if exist "%BDIR%\CMakeCache.txt" (
     rmdir /s /q "%BDIR%"
   )
 )
+rem ESP-IDF reads sdkconfig.defaults only when it makes a build folder's sdkconfig, so a line added there
+rem would never reach a folder made before it. Each folder keeps the defaults its sdkconfig was made from,
+rem and one whose defaults changed since has its sdkconfig made again from them
+if not exist "%BDIR%" mkdir "%BDIR%"
+type sdkconfig.defaults > "%BDIR%\defaults.now"
+if exist sdkconfig.defaults.%CHIP% type sdkconfig.defaults.%CHIP% >> "%BDIR%\defaults.now"
+if exist "%SDK%" (
+  fc /b "%BDIR%\defaults.now" "%BDIR%\defaults.used" >nul 2>nul
+  if errorlevel 1 (
+    echo the defaults changed since %BDIR%\sdkconfig was made: making it again from them
+    del "%SDK%"
+  )
+)
+move /y "%BDIR%\defaults.now" "%BDIR%\defaults.used" >nul
 set ARGS=-B "%BDIR%" "-DSDKCONFIG=%SDK%" -DIDF_TARGET=%CHIP% "-DOWL_BUILT=%OWL_BUILT%"
 rem a build that fails must not leave the last one behind, to be copied and flashed as if it were new.
 rem ninja knows the image by its stamp, not by the file: without the stamp it makes the image again

@@ -115,6 +115,42 @@ class Twin {
     return true;
   }
 
+  /**
+   * Where the grid's cells and the tiles stand on the picture drawn last, in its own pixels, as the
+   * controller draws them (twin_cells): { columns, rows, cells, tiles } - cells row by row, each
+   * [x0, y0, x1, y1] (x1, y1 past its last); tiles in the screen's order, each { x, y, w, h, box }, box as a
+   * cell's. null when there is no picture.
+   */
+  cells() {
+    const most = 4096;
+    const p = this.m._malloc(most * 2);
+    try {
+      const n = this.m._twin_cells(p, most);
+      if (n <= 0) {
+        return null;
+      }
+
+      // a copy: the module's memory may grow and move under a view of it
+      const v = new Int16Array(this.m.HEAPU8.buffer, p, n).slice();
+      const columns = v[0];
+      const rows = v[1];
+      const cells = [];
+      let at = 3;
+      for (let i = 0; i < columns * rows; i++, at += 4) {
+        cells.push([v[at], v[at + 1], v[at + 2], v[at + 3]]);
+      }
+
+      const tiles = [];
+      for (let i = 0; i < v[2]; i++, at += 8) {
+        tiles.push({ x: v[at], y: v[at + 1], w: v[at + 2], h: v[at + 3], box: [v[at + 4], v[at + 5], v[at + 6], v[at + 7]] });
+      }
+
+      return { columns, rows, cells, tiles };
+    } finally {
+      this.m._free(p);
+    }
+  }
+
   /** The bytes of base64 text, handed to the module for the length of one call. */
   bytes(text, call) {
     const raw = atob(text || "");

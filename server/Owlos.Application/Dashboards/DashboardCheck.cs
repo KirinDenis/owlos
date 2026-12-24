@@ -10,11 +10,16 @@ namespace Owlos.Application;
 /// of a type the tile can show - a gauge a number between its Min and Max, a
 /// graph a number or a switch over 1 hour to the readings' life, a switch a
 /// value the person may set. A text says something. The first problem is
-/// said, with the tile's number, so the person can find it.
+/// said, with the tile's number, so the person can find it. With keepGone (the
+/// screen editor's draft), a tile whose value is gone - its controller no longer
+/// here, or no such value now - is kept as it names it and said in Gone, so a
+/// saved screen that has one is drawn as its display draws it; what does not
+/// hang on the value (a gauge's ends, a graph's span) is checked all the same.
 /// </summary>
 public static class DashboardCheck
 {
-    public static DashboardChecked Check(DashboardRequest r, IReadOnlyDictionary<Guid, Thing> things, ILookup<Guid, ThingProperty> properties, int maxHours)
+    public static DashboardChecked Check(DashboardRequest r, IReadOnlyDictionary<Guid, Thing> things, ILookup<Guid, ThingProperty> properties, int maxHours,
+                                         bool keepGone = false)
     {
         if (!DisplayName.TryNormalize(r.Name, "", out string name) || name.Length == 0)
         {
@@ -35,6 +40,7 @@ public static class DashboardCheck
 
         bool[,] taken = new bool[columns, Dashboard.MaxRows];
         List<DashboardTile> tiles = new List<DashboardTile>();
+        string? gone = null;
         for (int i = 0; i < asked.Count; i++)
         {
             TileRequest t = asked[i];
@@ -83,7 +89,13 @@ public static class DashboardCheck
             ThingProperty? p = Value(t, things, properties);
             if (p is null)
             {
-                return DashboardChecked.Refused($"{which} shows a value none of your controllers has: choose it again.");
+                string none = $"{which} shows a value none of your controllers has: choose it again.";
+                if (!keepGone || !Named(t))
+                {
+                    return DashboardChecked.Refused(none);
+                }
+
+                gone ??= none;
             }
 
             double? min = null;
@@ -91,7 +103,7 @@ public static class DashboardCheck
             int hours = 0;
             if (kind == TileKind.Gauge)
             {
-                if (p.Type is not (PropertyType.Int or PropertyType.Float))
+                if (p is not null && p.Type is not (PropertyType.Int or PropertyType.Float))
                 {
                     return DashboardChecked.Refused($"{which}: a gauge shows a number.");
                 }
@@ -106,7 +118,7 @@ public static class DashboardCheck
             }
             else if (kind == TileKind.Graph)
             {
-                if (p.Type == PropertyType.Text)
+                if (p is not null && p.Type == PropertyType.Text)
                 {
                     return DashboardChecked.Refused($"{which}: a graph shows a number or a switch, not a text.");
                 }
@@ -117,15 +129,27 @@ public static class DashboardCheck
                     return DashboardChecked.Refused($"{which}: a graph spans 1 to {maxHours} hours.");
                 }
             }
-            else if (kind == TileKind.Switch && p.Access != PropertyAccess.Write)
+            else if (kind == TileKind.Switch && p is not null && p.Access != PropertyAccess.Write)
             {
                 return DashboardChecked.Refused($"{which}: only a value the controller lets you set can be a switch.");
+            }
+
+            if (p is null)
+            {
+                tiles.Add(new DashboardTile(kind, t.X, t.Y, t.W, t.H, title, t.Thing, t.Driver!, t.Name!, min, max, hours));
+                continue;
             }
 
             tiles.Add(new DashboardTile(kind, t.X, t.Y, t.W, t.H, title, p.ThingId, p.Driver, p.Name, min, max, hours));
         }
 
-        return new DashboardChecked(null, name, columns, tiles);
+        return new DashboardChecked(null, name, columns, tiles, gone);
+    }
+
+    /// <summary>Whether the tile names a value at all: a controller, a device and a value by their ids.</summary>
+    private static bool Named(TileRequest t)
+    {
+        return t.Thing is not null && PropertyId.IsValid(t.Driver) && PropertyId.IsValid(t.Name);
     }
 
     /// <summary>The value the tile names, when it is one of a controller of the person's.</summary>

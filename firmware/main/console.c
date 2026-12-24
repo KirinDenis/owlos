@@ -3,7 +3,7 @@
 //
 //   page   OWLOS HELLO
 //   board  OWLOS READY owlos <version> <chip> <mac>        at power on too
-//   page   OWLOS SET {"ssid":"..","pass":"..","line":"owl1 <host> <port> <id> <secret>"}   any of the three
+//   page   OWLOS SET {"ssid":"..","pass":"..","line":"owl1 <host> <port> <id> <secret>","signer":".."}   any of them
 //   board  OWLOS OK                                         or OWLOS ERR <why>
 //   page   OWLOS GET
 //   board  OWLOS CFG {"firmware":"owlos",..}                never a password, never the secret
@@ -228,12 +228,17 @@ static void say_cfg(void)
     json_escaped(host_json, sizeof host_json, status.host);
     net_ip(ip);
     static const char *stages[] = { "off", "hello", "online", "wait" };
+    uint8_t signer[OWL_SIGNER];
+    char signer_text[23] = "";
+    if (store_signer_get(signer)) {
+        owl_signer_text(signer, signer_text);
+    }
     printf("OWLOS CFG {\"firmware\":\"owlos\",\"version\":\"%s\",\"chip\":\"%s\",\"mac\":\"%s\",\"ssid\":\"%s\","
            "\"wifi\":\"%s\",\"ip\":\"%s\",\"setup\":%s,\"server\":\"%s\",\"port\":%u,\"id\":\"%s\",\"stage\":\"%s\","
-           "\"error\":%u,\"devices\":%u}\n",
+           "\"error\":%u,\"devices\":%u,\"signer\":\"%s\"}\n",
            OWL_FIRMWARE, board_chip(), board_mac(), ssid_json, net_wifi_words(), ip, status.setup ? "true" : "false",
            host_json, (unsigned)status.port, status.id, status.stage < 4 ? stages[status.stage] : "?",
-           (unsigned)status.error, (unsigned)status.devices);
+           (unsigned)status.error, (unsigned)status.devices, signer_text);
 }
 
 static void set(const char *json)
@@ -241,18 +246,23 @@ static void set(const char *json)
     char ssid[33];
     char pass[65];
     char line[400];
+    char signer_text[32];
     int has_ssid = json_field(json, "ssid", ssid, sizeof ssid);
     int has_pass = json_field(json, "pass", pass, sizeof pass);
     int has_line = json_field(json, "line", line, sizeof line);
+    int has_signer = json_field(json, "signer", signer_text, sizeof signer_text);
     owl_setup setup;
-    if (has_ssid < 0 || has_pass < 0 || has_line < 0) {
+    uint8_t signer[OWL_SIGNER];
+    if (has_ssid < 0 || has_pass < 0 || has_line < 0 || has_signer < 0) {
         printf("OWLOS ERR the settings do not read, send them again\n");
-    } else if (has_ssid == 0 && has_line == 0) {
-        printf("OWLOS ERR nothing to set: ssid or line\n");
+    } else if (has_ssid == 0 && has_line == 0 && has_signer == 0) {
+        printf("OWLOS ERR nothing to set: ssid, line or signer\n");
     } else if (has_ssid == 1 && ssid[0] == 0) {
         printf("OWLOS ERR the WiFi has no name\n");
     } else if (has_line == 1 && !owl_setup_parse(line, &setup)) {
         printf("OWLOS ERR the setup line does not read: copy it again from the panel\n");
+    } else if (has_signer == 1 && !owl_signer_parse(signer_text, signer)) {
+        printf("OWLOS ERR the signer does not read\n");
     } else {
         bool ok = true;
         if (has_ssid == 1) {
@@ -262,11 +272,18 @@ static void set(const char *json)
                 ESP_LOGI(TAG, "WiFi set: %s", ssid);   // the network's name, never its password
             }
         }
+        if (ok && has_signer == 1) {
+            // whose firmware it takes over the air (docs/PROTOCOL.md 12): only ever from this cable
+            ok = store_signer_set(signer);
+            if (ok) {
+                ESP_LOGI(TAG, "signer set: %s", signer_text);
+            }
+        }
         if (ok && has_line == 1) {
             ok = store_setup_set(&setup);
-            if (ok) {
-                owl_setup_changed();
-            }
+        }
+        if (ok && (has_line == 1 || has_signer == 1)) {
+            owl_setup_changed();
         }
         if (ok) {
             printf("OWLOS OK\n");

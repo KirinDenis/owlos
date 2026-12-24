@@ -65,28 +65,10 @@ public sealed class ScreenDrawer
         }
 
         HashSet<string> shows = new HashSet<string>();
-        int columns = 1;
-        int rows = 1;
-        IReadOnlyList<PictureTile> tiles;
         List<TileSetting> settings = new List<TileSetting>();
         List<OtherValue> others = new List<OtherValue>();
         List<HistoryWanted> wanted = new List<HistoryWanted>();
-        if (board is null)
-        {
-            tiles = new[] { new PictureTile(TileKind.Clock, 0, 0, 1, 1, "") };
-            settings.Add(new TileSetting("", TileSource.None, "", "", 0, 0, 0));
-        }
-        else if (board.Tiles.Count == 0)
-        {
-            tiles = new[] { new PictureTile(TileKind.Text, 0, 0, 1, 1, board.Name) { Foot = "No tiles yet." } };
-            settings.Add(new TileSetting(board.Name, TileSource.None, "", "", 0, 0, 0));
-        }
-        else
-        {
-            columns = board.Columns;
-            rows = board.Rows;
-            tiles = await Tiles(board, thing, now, shows, settings, others, wanted);
-        }
+        (int columns, int rows, IReadOnlyList<PictureTile> tiles) = await Lay(board, thing, now, true, shows, settings, others, wanted);
 
         ScreenPicture picture = new ScreenPicture(display.Width, display.Height, display.Round, display.Mono, columns, rows, tiles, now,
                                                   ScreenZones.Of(zone))
@@ -108,6 +90,47 @@ public sealed class ScreenDrawer
         };
         _frames.Put(drawn);
         return drawn;
+    }
+
+    /// <summary>
+    /// The screen with a dashboard that is not kept - a draft of the panel's screen editor (docs/ARCHITECTURE.md 11.4) - as its controller
+    /// would draw it itself, with the other controllers' values and the histories it would be sent, at the display's time zone: null when a
+    /// controller cannot lay it out. Nothing is drawn, kept or sent.
+    /// </summary>
+    public async Task<ScreenBuild?> Draft(Thing thing, Display display, Dashboard board, string zone)
+    {
+        DateTimeOffset now = _accounts.Now;
+        List<TileSetting> settings = new List<TileSetting>();
+        List<OtherValue> others = new List<OtherValue>();
+        List<HistoryWanted> wanted = new List<HistoryWanted>();
+        (int columns, int rows, IReadOnlyList<PictureTile> tiles) = await Lay(board, thing, now, false, new HashSet<string>(), settings, others, wanted);
+        ScreenBuild? build = Build(display.Device.Id, columns, rows, tiles, settings, ScreenZones.Of(zone), now, board.Name);
+        return build is null ? null : await WithNews(build, null, others, wanted, now);
+    }
+
+    /// <summary>
+    /// The grid and the tiles of a screen: the clock with no dashboard, the dashboard's name on an empty one, else its tiles with their values
+    /// and history - and each tile's settings, the other controllers' values on it and the histories it shows, for a controller's own screen.
+    /// painted: the server paints the tiles, so each value's history is read for them; a draft's are only laid out, and the histories its
+    /// controller would be sent are read once, in WithNews.
+    /// </summary>
+    private async Task<(int Columns, int Rows, IReadOnlyList<PictureTile> Tiles)> Lay(Dashboard? board, Thing thing, DateTimeOffset now, bool painted,
+                                                                                         HashSet<string> shows, List<TileSetting> settings,
+                                                                                         List<OtherValue> others, List<HistoryWanted> wanted)
+    {
+        if (board is null)
+        {
+            settings.Add(new TileSetting("", TileSource.None, "", "", 0, 0, 0));
+            return (1, 1, new[] { new PictureTile(TileKind.Clock, 0, 0, 1, 1, "") });
+        }
+
+        if (board.Tiles.Count == 0)
+        {
+            settings.Add(new TileSetting(board.Name, TileSource.None, "", "", 0, 0, 0));
+            return (1, 1, new[] { new PictureTile(TileKind.Text, 0, 0, 1, 1, board.Name) { Foot = "No tiles yet." } });
+        }
+
+        return (board.Columns, board.Rows, await Tiles(board, thing, now, painted, shows, settings, others, wanted));
     }
 
     /// <summary>The screen as its controller would draw it itself: null when a controller cannot lay it out.</summary>
@@ -215,7 +238,7 @@ public sealed class ScreenDrawer
     /// The dashboard's tiles with their values and history, and for a controller's own screen each one's settings, the other controllers'
     /// values on it and the histories it shows.
     /// </summary>
-    private async Task<IReadOnlyList<PictureTile>> Tiles(Dashboard board, Thing display, DateTimeOffset now, HashSet<string> shows,
+    private async Task<IReadOnlyList<PictureTile>> Tiles(Dashboard board, Thing display, DateTimeOffset now, bool painted, HashSet<string> shows,
                                                          List<TileSetting> settings, List<OtherValue> others, List<HistoryWanted> wanted)
     {
         Guid ownerId = display.OwnerId;
@@ -272,7 +295,11 @@ public sealed class ScreenDrawer
             IReadOnlyList<SeriesPoint> history = Array.Empty<SeriesPoint>();
             if (p.Type != PropertyType.Text && tile.Kind != TileKind.Gauge)
             {
-                history = await History(histories, t.Id, p, from, now, hours, points);
+                if (painted)
+                {
+                    history = await History(histories, t.Id, p, from, now, hours, points);
+                }
+
                 wanted.Add(new HistoryWanted(place, t.Id, p.Driver, p.Name, p.Type == PropertyType.Bool, hours, points));
             }
 

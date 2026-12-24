@@ -152,7 +152,8 @@ export class Link {
       if (line) {
         const [, , what, version, chip, mac] = line.split(" ");
         // each in its own shape, or it is not ours: they go into the page
-        const shaped = /^\d+(\.\d+)*$/.test(version ?? "") && /^[a-z0-9]{1,16}$/.test(chip ?? "") && /^[0-9a-f]{12}$/i.test(mac ?? "");
+        // a firmware the server built says its build after a plus: 0.1.0+3fa2c1d09e8b
+        const shaped = /^\d+(\.\d+)*(\+[0-9a-f]{1,16})?$/.test(version ?? "") && /^[a-z0-9]{1,16}$/.test(chip ?? "") && /^[0-9a-f]{12}$/i.test(mac ?? "");
         return what === "owlos" && shaped ? { version, chip, mac: mac.toLowerCase() } : null;
       }
     }

@@ -3,6 +3,7 @@
 // for anyone who wants to watch a controller without one.
 //
 //   owlpc --line-file FILE [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32] [--screen FILE]
+//         [--signer TEXT] [--ota FILE] [--ota-back]
 //
 // FILE holds the setup line (owl1 ...): the line is a key, so it is never an
 // argument a process list shows. "--line-file -" takes it from the input
@@ -14,6 +15,13 @@
 // (owl_built): FILE is the server's GET /api/things/{id}/screens/{device}/built.bin,
 // its HELLO names it, the server sends its settings, not frames, while its
 // layout is the one built - and the picture goes to --out as the frames do.
+// --ota takes a firmware over the air (docs/PROTOCOL.md 12) into FILE, as a
+// board writes its other app slot: --signer is whose firmware it takes (22
+// characters of base64url, what a board is given over USB), and its signature
+// is checked by the same C a board runs. Then it "restarts into it": its HELLO
+// says the version the firmware's header names (esp_app_desc_t). --ota-back:
+// as a firmware that did not reach its server would, it comes back with the
+// version it had (ESP-IDF's rollback).
 // The last line it prints is "summary" and its counts.
 #define _CRT_SECURE_NO_WARNINGS
 #define NOGDI                               // no GDI here: its RGB is owl_gfx's (owl_built draws with it)
@@ -48,6 +56,14 @@ static uint64_t last_sim;
 static uint32_t boot_count;
 static int restarts;
 static int line_on_input;
+
+/* a firmware over the air (--ota): the file it goes to, and the version it says after the restart into it */
+static const char *ota_path;
+static bool ota_back;
+static FILE *ota_file;
+static uint32_t ota_size;
+static char running[33] = OWLOS_VERSION;
+static char kept_version[33];
 
 /* a display's picture as it comes, and its size */
 static uint16_t *canvas;
@@ -307,9 +323,83 @@ static void frame_end(void *ctx, uint8_t device, bool kept)
     }
 }
 
+/* the PC's "other app slot": a file, as big as a board's (firmware/partitions.csv) */
+#define OTA_SLOT 0x1E0000u
+
+static bool firmware_begin(void *ctx, uint32_t size)
+{
+    (void)ctx;
+    if (ota_file != NULL) {
+        fclose(ota_file);
+        ota_file = NULL;
+    }
+    char part[MAX_PATH];
+    snprintf(part, sizeof part, "%s.part", ota_path);
+    ota_file = size <= OTA_SLOT ? fopen(part, "wb") : NULL;
+    ota_size = size;
+    printf("firmware over the air: %u bytes%s\n", (unsigned)size, ota_file != NULL ? "" : ", no slot holds it");
+    return ota_file != NULL;
+}
+
+static bool firmware_write(void *ctx, const uint8_t *bytes, size_t len)
+{
+    (void)ctx;
+    return ota_file != NULL && fwrite(bytes, 1, len, ota_file) == len;
+}
+
+/* the version an ESP-IDF app names in its header: esp_app_desc_t after the image's and its first segment's
+   headers - its magic at 32, its version at 48 */
+static bool image_version(const char *path, char out[33])
+{
+    uint8_t head[80];
+    FILE *f = fopen(path, "rb");
+    size_t n = f != NULL ? fread(head, 1, sizeof head, f) : 0;
+    if (f != NULL) {
+        fclose(f);
+    }
+    static const uint8_t magic[4] = {0x32, 0x54, 0xCD, 0xAB};
+    if (n < 80 || head[0] != 0xE9 || memcmp(head + 32, magic, 4) != 0) {
+        return false;
+    }
+    memcpy(out, head + 48, 32);
+    out[32] = 0;
+    return out[0] != 0;
+}
+
+static uint8_t firmware_end(void *ctx, bool keep)
+{
+    (void)ctx;
+    char part[MAX_PATH];
+    snprintf(part, sizeof part, "%s.part", ota_path);
+    if (ota_file != NULL) {
+        fclose(ota_file);
+        ota_file = NULL;
+    }
+    char version[33];
+    if (keep && !image_version(part, version)) {
+        printf("firmware over the air: not an app a board runs\n");
+        keep = false;
+    }
+    if (!keep) {
+        DeleteFileA(part);
+        return OWL_DONE_UNUSABLE;
+    }
+    MoveFileExA(part, ota_path, MOVEFILE_REPLACE_EXISTING);
+    memcpy(kept_version, version, sizeof kept_version);
+    printf("firmware over the air: kept %u bytes, firmware %s\n", (unsigned)ota_size, kept_version);
+    return OWL_DONE_KEPT;
+}
+
 static void restart(void *ctx)
 {
     (void)ctx;
+    if (kept_version[0] != 0 && ota_back) {
+        printf("the new firmware %s did not reach its server: back to %s\n", kept_version, running);
+    } else if (kept_version[0] != 0) {
+        memcpy(running, kept_version, sizeof running);
+        printf("restarted into firmware %s, on trial\n", running);
+    }
+    kept_version[0] = 0;
     boot_count++;
     restarts++;
     link_.boot = boot_count;
@@ -442,6 +532,7 @@ int main(int argc, char **argv)
     int seconds = 0;
     const char *chip = "esp32";
     const char *screen = NULL;
+    const char *signer = NULL;
     setvbuf(stdout, NULL, _IONBF, 0);       // a program reading the pipe sees each line as it is said
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--line-file") == 0 && i + 1 < argc) {
@@ -456,8 +547,15 @@ int main(int argc, char **argv)
             chip = argv[++i];
         } else if (strcmp(argv[i], "--screen") == 0 && i + 1 < argc) {
             screen = argv[++i];
+        } else if (strcmp(argv[i], "--signer") == 0 && i + 1 < argc) {
+            signer = argv[++i];
+        } else if (strcmp(argv[i], "--ota") == 0 && i + 1 < argc) {
+            ota_path = argv[++i];
+        } else if (strcmp(argv[i], "--ota-back") == 0) {
+            ota_back = true;
         } else {
-            fprintf(stderr, "owlpc --line-file FILE|- [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32] [--screen FILE]\n");
+            fprintf(stderr, "owlpc --line-file FILE|- [--seconds N] [--out FOLDER] [--loss SHARE] [--chip esp32] [--screen FILE]"
+                            " [--signer TEXT] [--ota FILE] [--ota-back]\n");
             return 2;
         }
     }
@@ -500,7 +598,7 @@ int main(int argc, char **argv)
     memcpy(link_.secret, setup.secret, OWL_SECRET);
     SecureZeroMemory(&setup.secret, sizeof setup.secret);
     link_.chip = chip;
-    link_.firmware = OWLOS_VERSION;
+    link_.firmware = running;
     link_.board = "PC board";
     link_.mac[0] = 0x02;                    // a locally made MAC, from the id
     memcpy(link_.mac + 1, link_.id + 11, 5);
@@ -516,6 +614,15 @@ int main(int argc, char **argv)
     link_.hooks.frame_pixels = frame_pixels;
     link_.hooks.frame_end = frame_end;
     link_.hooks.restart = restart;
+    if (signer != NULL && !owl_signer_parse(signer, link_.signer)) {
+        fprintf(stderr, "the --signer does not read: 22 characters of base64url\n");
+        return 2;
+    }
+    if (ota_path != NULL) {
+        link_.hooks.firmware_begin = firmware_begin;
+        link_.hooks.firmware_write = firmware_write;
+        link_.hooks.firmware_end = firmware_end;
+    }
     if (own_on) {
         link_.built_count = 1;
         link_.built_device[0] = own.screen.device;
@@ -562,10 +669,11 @@ int main(int argc, char **argv)
     const char *stage = owl_link_stage_word(&link_);
     owl_link_bye(&link_, now_ms());
     printf("summary stage=%s welcomes=%u declares=%u reports=%u pings=%u wishes=%u wirings=%u frames=%u retries=%u restarts=%d values=%d"
-           " screens=%u drawn=%d\n",
+           " screens=%u drawn=%d firmwares=%u firmware=%s\n",
            stage, (unsigned)link_.welcomes, (unsigned)link_.declares, (unsigned)link_.reports,
            (unsigned)link_.pings, (unsigned)link_.wishes, (unsigned)link_.wirings, (unsigned)link_.frames,
-           (unsigned)link_.retries, restarts, node.values.count, (unsigned)link_.screens, own_draws);
+           (unsigned)link_.retries, restarts, node.values.count, (unsigned)link_.screens, own_draws,
+           (unsigned)link_.firmwares, running);
     closesocket(sock);
     WSACleanup();
     return 0;

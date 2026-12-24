@@ -4,7 +4,8 @@
 // two choices it has: a dashboard or the clock, and the time zone its clock
 // and its graphs keep - one of the zones the server knows (on Windows they
 // have Windows' names), the browser's own found among them by its offsets.
-// A choice is kept as soon as it is made.
+// A choice is kept as soon as it is made. Its screen is laid out on its own
+// glass in the screen editor (screen.html).
 
 import { h, fill, byId, icon } from "../dom.js";
 import { api, ApiError } from "../api.js";
@@ -172,6 +173,9 @@ function screenCard(v) {
       h("div", { class: "form-text", id: `${zoneId}-help` }, "The clock's, and the graphs' times.")),
     saved);
   form.addEventListener("submit", (e) => e.preventDefault());
+  // To the screen editor: the screen on this display's own glass, its tiles laid out there.
+  const edit = h("a", { class: "btn btn-outline-primary btn-sm", href: `/screen.html?thing=${v.thingId}&device=${encodeURIComponent(v.device)}`,
+    "aria-describedby": `${id}-name` });
 
   const el = h("section", { class: "owl-card owl-screen", id, "aria-labelledby": `${id}-name` },
     glass,
@@ -179,7 +183,8 @@ function screenCard(v) {
       h("header", { class: "owl-screen-head" }, heading, about),
       stateLine,
       zoneNote,
-      form));
+      form,
+      h("div", null, edit)));
 
   let view = v;
 
@@ -232,7 +237,7 @@ function screenCard(v) {
   // What each part was last painted from. A part is painted again only when it
   // would differ, so a list open, a choice in focus or a button under the
   // pointer never changes under the person as the pictures come and go.
-  const painted = { about: "", shows: "", zone: "", note: "", state: "" };
+  const painted = { about: "", shows: "", zone: "", note: "", state: "", edit: "" };
 
   function paint() {
     const name = view.title || view.device;
@@ -272,6 +277,12 @@ function screenCard(v) {
       fill(shows,
         h("option", { value: "" }, "The clock"),
         boards.map((b) => h("option", { value: b.id }, b.name)));
+    }
+
+    const editKey = view.dashboardId ? "board" : "clock";
+    if (painted.edit !== editKey) {
+      painted.edit = editKey;
+      fill(edit, icon("edit"), view.dashboardId ? " Edit the screen" : " Lay a screen out");
     }
 
     const chosen = view.dashboardId && boards.some((b) => b.id === view.dashboardId) ? view.dashboardId : "";

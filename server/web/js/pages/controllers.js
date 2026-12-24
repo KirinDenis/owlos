@@ -381,7 +381,7 @@ function makeAdd(cat) {
     usb?.addEventListener("click", async () => {
       const { setUpOverUsb } = await import("../usb/setup.js");
       // one dialog at a time: the USB one opens once this one has gone
-      el.addEventListener("hidden.bs.modal", () => setUpOverUsb({ thing: added.thing, line: added.setupLine, chips: cat.chips }), { once: true });
+      el.addEventListener("hidden.bs.modal", () => setUpOverUsb({ thing: added.thing, line: added.setupLine, chips: cat.chips, signer: added.signer }), { once: true });
       bootstrap().Modal.getInstance(el)?.hide();
     });
     // the form has gone with the focus in it: the focus goes to what comes next, which says what happened

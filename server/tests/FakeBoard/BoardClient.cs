@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Channels;
 using Owlos.Protocol;
 
@@ -10,7 +11,8 @@ namespace Owlos.FakeBoard;
 /// session - DECLARE when asked, REPORT and PING on their clocks, SET and
 /// CONFIG carried out, a wiring, a frame or a built screen's settings taken
 /// in by a transfer (a display it draws itself: Screens) - and for such a
-/// screen what only the server knows, its values and its histories - and the
+/// screen what only the server knows, its values and its histories - a
+/// firmware over the air its signer signed (docs/PROTOCOL.md 12), and the
 /// packets of its children carried in FORWARDs. One loop (Run) owns the
 /// state; the tests and the tool set values from outside (Set) and read what
 /// came (the properties). On ERROR 1, 2, 3 and 6 it stops, so a test sees it;
@@ -27,8 +29,11 @@ public sealed class BoardClient : IAsyncDisposable
     /// <summary>Reports at most this often, however often the values change.</summary>
     public static readonly TimeSpan ReportGap = TimeSpan.FromSeconds(1);
 
-    /// <summary>The most bytes of one transfer the board takes (a 480x320 frame, raw, is 307,200).</summary>
+    /// <summary>The most bytes of one transfer the board takes (a 480x320 frame, raw, is 307,200); a firmware goes to its slot (FirmwareSlot).</summary>
     public const int MaxTransfer = 320 * 1024;
+
+    /// <summary>A firmware kept: it restarts into it this much later, so a DONE sent again gets its answer too (firmware/components/owl_proto).</summary>
+    public static readonly TimeSpan FirmwareRestart = TimeSpan.FromSeconds(2);
 
     private static readonly TimeSpan Step = TimeSpan.FromMilliseconds(20);
 
@@ -81,6 +86,9 @@ public sealed class BoardClient : IAsyncDisposable
     private TimeSpan _report = TimeSpan.FromSeconds(10);
     private TransferReceiver? _receiving;
     private (byte Transfer, DoneResult Result)? _lastDone;
+    // A firmware over the air, kept: the version its header names, and when it restarts into it.
+    private string _newFirmware = "";
+    private DateTimeOffset? _restartAt;
 
     public BoardClient(SetupLine line, BoardSetup setup, IBoardWay way, uint boot = 1, int seed = 1)
     {
@@ -91,6 +99,7 @@ public sealed class BoardClient : IAsyncDisposable
         Boot = boot;
         _loseOut = new Random(seed);
         _loseIn = new Random(seed + 1);
+        Firmware = setup.Firmware;
     }
 
     public Guid Id => _id;
@@ -124,6 +133,29 @@ public sealed class BoardClient : IAsyncDisposable
     public int ScreensTaken { get; private set; }
     public int ValuesTaken { get; private set; }
     public int HistoriesTaken { get; private set; }
+
+    /// <summary>The firmware it runs, as its HELLO says it: its setup's, until one comes over the air.</summary>
+    public string Firmware { get; private set; }
+
+    /// <summary>
+    /// Whose firmware it takes over the air (docs/PROTOCOL.md 12): a signer's 16 bytes, as a board is given them over USB, which its
+    /// HELLO says. Null: it takes none, and its HELLO says nothing of it, as a firmware before them.
+    /// </summary>
+    public byte[]? Signer { get; set; }
+
+    /// <summary>The bytes of the app slot it does not run from: a bigger firmware is refused at its START.</summary>
+    public int FirmwareSlot { get; set; } = 0x1E0000;
+
+    /// <summary>As a firmware that does not reach its server would: after the restart into one that came over the air, it comes back with the one it had.</summary>
+    public bool GoesBack { get; set; }
+
+    /// <summary>Its check of a firmware's signature fails, whatever came: the server hears DONE 3, as from a board whose signer it is not.</summary>
+    public bool SignatureFails { get; set; }
+
+    /// <summary>The firmware that came over the air, whole and its signature held; null: none came.</summary>
+    public byte[]? FirmwareBytes { get; private set; }
+
+    public int FirmwaresTaken { get; private set; }
 
     /// <summary>The screens its firmware was built with: set before it starts, or by a new firmware (Flashed). Its HELLO names them.</summary>
     public IReadOnlyList<BoardScreen> Screens { get => _screens; init => _screens = value; }
@@ -371,6 +403,19 @@ public sealed class BoardClient : IAsyncDisposable
 
     private void Tick(DateTimeOffset now)
     {
+        if (_restartAt is { } at && now >= at)
+        {
+            _restartAt = null;
+            if (!GoesBack)
+            {
+                Firmware = _newFirmware;
+            }
+
+            Said?.Invoke(GoesBack ? $"the new firmware did not reach its server: back to {Firmware}" : $"restarted into firmware {Firmware}, on trial");
+            Restarted(now);
+            return;
+        }
+
         if (Stage == BoardStage.Hello)
         {
             if (now >= _helloDue)
@@ -455,8 +500,8 @@ public sealed class BoardClient : IAsyncDisposable
         _boardNonce = RandomNumberGenerator.GetBytes(Packets.NonceSize);
         _hello++;
         _helloDeclaration = DeclarationCrc();
-        Hello h = new Hello(Boot, _hello, _setup.Chip, _setup.Firmware, _setup.Board, _setup.Mac, Reset, WiringCrc, _helloDeclaration, (ushort)Mtu,
-                            Screens.Select(s => new BuiltScreen(s.Device, s.Key)).ToList());
+        Hello h = new Hello(Boot, _hello, _setup.Chip, Firmware, _setup.Board, _setup.Mac, Reset, WiringCrc, _helloDeclaration, (ushort)Mtu,
+                            Screens.Select(s => new BuiltScreen(s.Device, s.Key)).ToList(), Signer);
         byte[] prefix = new HelloPrefix(Packets.Version, _id, _boardNonce).ToBytes();
         using (Sealer s = new Sealer(KeyDerivation.Hello(_secret, _boardNonce)))
         {
@@ -747,7 +792,11 @@ public sealed class BoardClient : IAsyncDisposable
         {
             status = StartStatus.TooBig;           // a display it does not draw itself
         }
-        else if (s.Size > MaxTransfer)
+        else if (s.Kind == TransferKind.Firmware && !TakesFirmware(s))
+        {
+            status = StartStatus.TooBig;           // no signer, another key's firmware, or bigger than its slot
+        }
+        else if (s.Kind != TransferKind.Firmware && s.Size > MaxTransfer)
         {
             status = StartStatus.TooBig;
         }
@@ -800,8 +849,88 @@ public sealed class BoardClient : IAsyncDisposable
         SendAck(Ack.Result(h.Seq, result));
     }
 
+    /// <summary>Whether it takes this firmware: it has a signer, the START's key is its signer's, and its slot holds it.</summary>
+    private bool TakesFirmware(StartMessage s)
+    {
+        if (Signer is null || Signer.All(b => b == 0) || s.Key is null || s.Size > FirmwareSlot)
+        {
+            return false;
+        }
+
+        return SHA256.HashData(s.Key).AsSpan(0, Hello.SignerBytes).SequenceEqual(Signer);
+    }
+
+    /// <summary>Whether the signature holds for these bytes under this key: ECDSA P-256 over their SHA-256.</summary>
+    public static bool Holds(byte[] key, byte[] bytes, byte[] signature)
+    {
+        try
+        {
+            using ECDsa e = ECDsa.Create(new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                Q = new ECPoint { X = key[1..33], Y = key[33..65] },
+            });
+            return e.VerifyHash(SHA256.HashData(bytes), signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
+        catch (CryptographicException)
+        {
+            return false;                          // not a point of the curve
+        }
+    }
+
+    /// <summary>
+    /// An app image as far as a board here reads one: ESP-IDF's magic at its start, its version where esp_app_desc_t has it (its
+    /// magic at 32, the version at 48), the rest of its size made up.
+    /// </summary>
+    public static byte[] Image(string version, int size)
+    {
+        byte[] b = new byte[size];
+        for (int i = 80; i < size; i++)
+        {
+            b[i] = (byte)(i * 31 + 7);
+        }
+
+        b[0] = 0xE9;
+        BitConverter.GetBytes(0xABCD5432u).CopyTo(b, 32);
+        Encoding.ASCII.GetBytes(version).CopyTo(b, 48);
+        return b;
+    }
+
+    /// <summary>The version an app image names (Image); null when it is not one.</summary>
+    public static string? ImageVersion(byte[] image)
+    {
+        if (image.Length < 80 || image[0] != 0xE9 || BitConverter.ToUInt32(image, 32) != 0xABCD5432u)
+        {
+            return null;
+        }
+
+        string version = Encoding.ASCII.GetString(image, 48, 32).Split('\0')[0];
+        return version.Length > 0 ? version : null;
+    }
+
     private DoneResult Keep(StartMessage start, byte[] bytes)
     {
+        if (start.Kind == TransferKind.Firmware)
+        {
+            if (SignatureFails || !Holds(start.Key!, bytes, start.Signature!))
+            {
+                Said?.Invoke("a firmware whose signature does not hold: not taken");
+                return DoneResult.Unsigned;
+            }
+
+            if (ImageVersion(bytes) is not { } version)
+            {
+                return DoneResult.Unusable;        // not an app a board runs
+            }
+
+            FirmwareBytes = bytes;
+            FirmwaresTaken++;
+            _newFirmware = version;
+            _restartAt = DateTimeOffset.UtcNow + FirmwareRestart;
+            Said?.Invoke($"firmware over the air: {bytes.Length} bytes, {version}");
+            return DoneResult.Kept;
+        }
+
         if (start.Kind == TransferKind.Frame)
         {
             lock (_lock)

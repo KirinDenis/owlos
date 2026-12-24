@@ -22,7 +22,9 @@ size_t store_wiring_get(uint8_t *buf, size_t cap);       // its length; 0: none 
 bool store_wiring_set(const uint8_t *bytes, size_t len);
 size_t store_screen_get(int screen, uint8_t *buf, size_t cap);  // the settings of a built screen; 0: none kept
 bool store_screen_set(int screen, const uint8_t *bytes, size_t len);
-void store_forget(void);                                 // the setup line, the WiFi and the wiring
+bool store_signer_get(uint8_t signer[OWL_SIGNER]);       // whose firmware it takes over the air; false: none kept
+bool store_signer_set(const uint8_t signer[OWL_SIGNER]);
+void store_forget(void);                                 // the setup line, the WiFi, the signer and the wiring
 
 /* net.c - the WiFi as a station, and one UDP socket to the server */
 void net_start(void);
@@ -37,7 +39,7 @@ void net_health(owl_health *h);                          // the WiFi's part of a
 void net_ip(char out[16]);
 void net_look_again(void);                               // the link lost the server: its name is looked up again
 
-/* console.c - lines over the USB cable: OWLOS HELLO, WIFI, SETUP, GET, FORGET, RESTART */
+/* console.c - lines over the USB cable: OWLOS HELLO, SET, GET, FORGET, RESTART */
 void console_start(void);
 
 /* main.c - what the owl task shows the console, and what the console hands it */
@@ -53,7 +55,7 @@ typedef struct {
 extern owl_status status;
 const char *board_chip(void);                            // "esp32s3", as the catalog names chips
 const char *board_mac(void);                             // "aabbccddeeff", the WiFi station's, as READY says it
-void owl_setup_changed(void);                            // a new setup line is kept: the link starts again with it
+void owl_setup_changed(void);                            // a new setup line or signer is kept: the link starts again with it
 
 /* devices.c - the wiring's sensors and actuators */
 void devices_start(owl_node *n);

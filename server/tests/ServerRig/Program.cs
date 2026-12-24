@@ -68,7 +68,7 @@ await using (NpgsqlConnection c = new NpgsqlConnection(connection))
 {
     await c.OpenAsync();
     await using NpgsqlCommand drop = new NpgsqlCommand(
-        "DROP TABLE IF EXISTS screens, dashboards, thing_links, readings, thing_properties, things, login_locks, admin_totp, activity, bans, tokens, sessions, identities, users, " +
+        "DROP TABLE IF EXISTS firmware_updates, firmware_builds, screens, dashboards, thing_links, readings, thing_properties, things, login_locks, admin_totp, activity, bans, tokens, sessions, identities, users, " +
         "\"__EFMigrationsHistory\" CASCADE", c);
     await drop.ExecuteNonQueryAsync();
 }
@@ -117,15 +117,24 @@ Dictionary<string, string> config = new Dictionary<string, string>
     ["Boards__Port"] = udpPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
     ["Boards__Bind"] = "127.0.0.1",
     ["Boards__PingSeconds"] = "5",
+    // The firmware's build (docs/ARCHITECTURE.md 11.4) with a stand-in for firmware\BUILD.BAT and ESP-IDF:
+    // what a real build leaves behind, in seconds. A real ESP-IDF build is the panel demo's.
+    ["Firmware__Sources"] = Path.Combine(run, "fw", "src"),
+    ["Firmware__Idf"] = Path.Combine(run, "fw", "idf"),
+    ["Firmware__IdfTools"] = Path.Combine(run, "fw", "tools"),
 };
 string mailDir = Path.Combine(run, "mail");
+FakeFirmware(run);
 
 // -- the first admin (and the first start of the empty database: the migrations) --
 const string adminEmail = "admin@rig.test";
 StringBuilder log = new StringBuilder();
 Process? server = null;
 Process cli = Process.Start(ServerStart($"admin create {adminEmail}"))!;
-string cliText = await cli.StandardOutput.ReadToEndAsync() + await cli.StandardError.ReadToEndAsync();
+// both read at once: one read after the other waits for ever on a child that fills the other's pipe (a migration's error)
+Task<string> cliOut = cli.StandardOutput.ReadToEndAsync();
+Task<string> cliErr = cli.StandardError.ReadToEndAsync();
+string cliText = await cliOut + await cliErr;
 await cli.WaitForExitAsync();
 (string adminPassword, string adminSecret) = Credentials(cliText);
 if (cli.ExitCode != 0 || adminSecret.Length == 0)
@@ -593,6 +602,89 @@ try
     Check("screens: another person's display, and a device that is no display -> 404",
         (int)othersScreen.StatusCode == 404 && (int)othersPicture.StatusCode == 404 && (int)noDisplay.StatusCode == 404,
         $"{(int)othersScreen.StatusCode} {(int)othersPicture.StatusCode} {(int)noDisplay.StatusCode}");
+    // -- the firmware the server builds (docs/ARCHITECTURE.md 11.4): the controller's screens built in ----
+    // From another address, as a phone that changed its network: the owner's requests a minute stay for the checks after.
+    owner.Address = "203.0.113.12";
+    HttpResponseMessage buildAsked = await owner.Post($"/api/things/{screenId}/builds", new { });
+    JsonElement? buildBody = await Body(buildAsked);
+    string buildId = buildBody?.GetProperty("id").GetString() ?? "";
+    string buildVersion = buildBody?.GetProperty("version").GetString() ?? "";
+    Check("firmware: POST .../builds -> 200, it waits for the server's builder, its version names its key",
+        buildAsked.StatusCode == HttpStatusCode.OK && buildBody?.GetProperty("state").GetString() is "queued" or "running" &&
+        buildBody?.GetProperty("chip").GetString() == "esp32" && Regex.IsMatch(buildVersion, "^0\\.1\\.0\\+[0-9a-f]{12}$"),
+        $"{(int)buildAsked.StatusCode} {buildBody}");
+    JsonElement? built = null;
+    for (int i = 0; i < 300; i++)
+    {
+        built = await owner.Json($"/api/builds/{buildId}");
+        if (built?.GetProperty("state").GetString() is "done" or "failed")
+        {
+            break;
+        }
+
+        await Task.Delay(100);
+    }
+
+    Check("firmware: the builder builds it -> done, its size, not taken from before",
+        built?.GetProperty("state").GetString() == "done" && built?.GetProperty("size").GetInt64() > 0 && built?.GetProperty("cached").GetBoolean() == false &&
+        built?.GetProperty("finished").ValueKind == JsonValueKind.String,
+        built?.ToString() ?? "no build");
+    string buildLog = "";
+    using (CancellationTokenSource logTime = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
+    {
+        HttpResponseMessage logStream = await owner.Stream($"/api/builds/{buildId}/log", logTime.Token);
+        try
+        {
+            buildLog = await logStream.Content.ReadAsStringAsync(logTime.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // what came is checked
+        }
+
+        Check("firmware: its log as server-sent events, whole, then \"end\" with the build; none of the server's folders in it",
+            logStream.Content.Headers.ContentType?.MediaType == "text/event-stream" && buildLog.Contains("event: log") &&
+            buildLog.Contains("data: [1/2] Building C object for esp32 in <firmware>") && buildLog.Contains("event: end") &&
+            buildLog.Contains("\"state\":\"done\"") && !buildLog.Contains(run, StringComparison.OrdinalIgnoreCase),
+            buildLog.Length > 600 ? buildLog[..600] : buildLog);
+    }
+
+    HttpResponseMessage manifest = await owner.Get($"/api/builds/{buildId}/manifest.json");
+    string manifestText = await manifest.Content.ReadAsStringAsync();
+    HttpResponseMessage app = await owner.Get($"/api/builds/{buildId}/owlos.bin");
+    string appText = Encoding.UTF8.GetString(await app.Content.ReadAsByteArrayAsync());
+    HttpResponseMessage noHeader = await owner.Get($"/api/builds/{buildId}/built_screens.h");
+    HttpResponseMessage noElf = await owner.Get($"/api/builds/{buildId}/owlos.elf");
+    Check("firmware: its manifest and parts for the panel to write; the firmware holds its id; nothing else of the folder",
+        manifest.StatusCode == HttpStatusCode.OK && manifest.Content.Headers.ContentType?.MediaType == "application/json" &&
+        manifestText.Contains($"\"version\": \"{buildVersion}\"") && app.StatusCode == HttpStatusCode.OK &&
+        app.Content.Headers.ContentType?.MediaType == "application/octet-stream" &&
+        appText.Contains($"#define OWL_BUILD_ID \"{buildVersion[^12..]}\"") && appText.Contains("#define OWL_BUILT_SCREENS 1") &&
+        (int)noHeader.StatusCode == 404 && (int)noElf.StatusCode == 404,
+        $"{(int)manifest.StatusCode} {(int)app.StatusCode} {appText.Length} B {(int)noHeader.StatusCode} {(int)noElf.StatusCode}");
+    HttpResponseMessage buildAgain = await owner.Post($"/api/things/{screenId}/builds", new { });
+    JsonElement? againBody = await Body(buildAgain);
+    JsonElement? buildList = await owner.Json($"/api/things/{screenId}/builds");
+    Check("firmware: the same inputs again -> done at once, taken from before; the list has both, newest first",
+        buildAgain.StatusCode == HttpStatusCode.OK && againBody?.GetProperty("state").GetString() == "done" && againBody?.GetProperty("cached").GetBoolean() == true &&
+        againBody?.GetProperty("version").GetString() == buildVersion && buildList?.GetProperty("can").GetBoolean() == true &&
+        buildList?.GetProperty("builds").GetArrayLength() == 2 &&
+        buildList?.GetProperty("builds")[0].GetProperty("id").GetString() == againBody?.GetProperty("id").GetString(),
+        $"{(int)buildAgain.StatusCode} {againBody}; {buildList}");
+    HttpResponseMessage othersBuild = await fresh.Get($"/api/builds/{buildId}");
+    HttpResponseMessage othersLog = await fresh.Get($"/api/builds/{buildId}/log");
+    HttpResponseMessage othersFile = await fresh.Get($"/api/builds/{buildId}/manifest.json");
+    HttpResponseMessage othersStart = await fresh.Post($"/api/things/{screenId}/builds", new { });
+    HttpResponseMessage othersList = await fresh.Get($"/api/things/{screenId}/builds");
+    Check("firmware: another person's build, its log, its files, and building their controller -> 404",
+        (int)othersBuild.StatusCode == 404 && (int)othersLog.StatusCode == 404 && (int)othersFile.StatusCode == 404 &&
+        (int)othersStart.StatusCode == 404 && (int)othersList.StatusCode == 404,
+        $"{(int)othersBuild.StatusCode} {(int)othersLog.StatusCode} {(int)othersFile.StatusCode} {(int)othersStart.StatusCode} {(int)othersList.StatusCode}");
+    HttpResponseMessage noScreen = await owner.Post($"/api/things/{udpId}/builds", new { });
+    Check("firmware: a controller with no display has no screens to build in -> 409 conflict",
+        (int)noScreen.StatusCode == 409 && await Code(noScreen) == "conflict", $"{(int)noScreen.StatusCode}");
+    owner.Address = "203.0.113.10";
+
     screenBoard.Leave();
     await Task.WhenAny(screenRun, Task.Delay(TimeSpan.FromSeconds(5)));
     HttpResponseMessage screenGone = await owner.Send(HttpMethod.Delete, $"/api/things/{screenId}", null);
@@ -821,20 +913,40 @@ try
         // the server sends it what only the server knows - the UDP board's temperature, offline since it said goodbye, and the histories.
         HttpResponseMessage newsDash = await owner.Post("/api/dashboards", new { name = "PC and UDP" });
         string newsDashId = (await Body(newsDash))?.GetProperty("id").GetString() ?? "";
-        await owner.Send(HttpMethod.Put, $"/api/dashboards/{newsDashId}", new
-        {
-            name = "PC and UDP",
-            columns = 2,
-            tiles = new object[]
-            {
-                new { kind = "value", x = 0, y = 0, w = 1, h = 1, thing = pcId, driver = "dht1", name = "temperature" },
-                new { kind = "value", x = 1, y = 0, w = 1, h = 1, thing = udpId, driver = "dht1", name = "temperature" },
-                new { kind = "graph", x = 0, y = 1, w = 2, h = 1, thing = pcId, driver = "dht1", name = "temperature", hours = 6 },
-            },
-        });
+        object[] newsTiles =
+        [
+            new { kind = "value", x = 0, y = 0, w = 1, h = 1, thing = pcId, driver = "dht1", name = "temperature" },
+            new { kind = "value", x = 1, y = 0, w = 1, h = 1, thing = udpId, driver = "dht1", name = "temperature" },
+            new { kind = "graph", x = 0, y = 1, w = 2, h = 1, thing = pcId, driver = "dht1", name = "temperature", hours = 6 },
+        ];
+        await owner.Send(HttpMethod.Put, $"/api/dashboards/{newsDashId}", new { name = "PC and UDP", columns = 2, tiles = newsTiles });
         await owner.Send(HttpMethod.Put, $"/api/things/{pcId}/screens/lcd1", new { dashboardId = newsDashId, timeZone = away });
         byte[] newsBin = await (await owner.Get($"/api/things/{pcId}/screens/lcd1/built.bin")).Content.ReadAsByteArrayAsync();
         await File.WriteAllBytesAsync(screenFile, newsBin);
+        // The screen editor's draft of lcd1 (docs/ARCHITECTURE.md 11.4): the screen as it would be laid out, for its twin, kept nowhere.
+        // As saved, it is the screen as built.bin gives it; its firmware still holds the layout built before. On three columns, another.
+        // From another address, as the builds above: the owner's requests a minute stay for the checks after.
+        owner.Address = "203.0.113.13";
+        HttpResponseMessage asSaved = await owner.Post($"/api/things/{pcId}/screens/lcd1/draft", new { name = "PC and UDP", columns = 2, tiles = newsTiles });
+        JsonElement? draft = await Body(asSaved);
+        HttpResponseMessage anew = await owner.Post($"/api/things/{pcId}/screens/lcd1/draft", new { name = "PC and UDP", columns = 3, tiles = newsTiles });
+        JsonElement? draftAnew = await Body(anew);
+        HttpResponseMessage othersDraft = await fresh.Post($"/api/things/{pcId}/screens/lcd1/draft", new { name = "PC and UDP", columns = 2, tiles = newsTiles });
+        JsonElement? keptDash = await owner.Json($"/api/dashboards/{newsDashId}");
+        owner.Address = "203.0.113.10";
+        string draftWords = asSaved.StatusCode == HttpStatusCode.OK ? "" : draft?.ToString() ?? "";
+        bool draftRead = asSaved.StatusCode == HttpStatusCode.OK && draft?.ValueKind == JsonValueKind.Object;
+        byte[] draftScreen = draftRead ? draft!.Value.GetProperty("screen").GetBytesFromBase64() : [];
+        string draftLayout = draftRead ? draft!.Value.GetProperty("layout").GetString() ?? "" : "";
+        string draftHeld = draftRead ? draft!.Value.GetProperty("held").GetString() ?? "" : "";
+        string anewLayout = anew.StatusCode == HttpStatusCode.OK ? draftAnew?.GetProperty("layout").GetString() ?? "" : "";
+        Check("owlpc: a draft of lcd1's screen as saved -> as built.bin gives it, its firmware holding the layout built before; on 3 columns " +
+              "another layout; another person's -> 404; the dashboard kept as it was",
+            draftScreen.SequenceEqual(newsBin) && draftLayout.Length == 8 && draftHeld.Length == 8 && draftHeld != draftLayout &&
+            anewLayout.Length == 8 && anewLayout != draftLayout && (int)othersDraft.StatusCode == 404 &&
+            keptDash?.GetProperty("columns").GetInt32() == 2 && keptDash?.GetProperty("tiles").GetArrayLength() == 3,
+            $"{(int)asSaved.StatusCode} {draftWords}: screen {draftScreen.Length} B of {newsBin.Length}, layout '{draftLayout}', held '{draftHeld}'; " +
+            $"3 columns {(int)anew.StatusCode} '{anewLayout}'; another person's {(int)othersDraft.StatusCode}");
         (Process withNews, List<string> newsSaid) = StartPcBoard(pcFolder, pcOut, pcLine, "", screenFile);
         string? newsValues = await Said(newsSaid, "screen values for lcd1 kept:", TimeSpan.FromSeconds(30));
         string? newsHistories = await Said(newsSaid, "screen histories for lcd1 kept:", TimeSpan.FromSeconds(30));
@@ -883,6 +995,107 @@ try
             twinNone.StatusCode == HttpStatusCode.NotFound,
             $"screen {twinScreen.Length} B of {newsBin.Length}, values {twinValues.Length} B, histories {twinHistories.Length} B, own {twinOwn}, " +
             $"version '{twinKey}', dht1 {(int)twinNone.StatusCode}; the page's own values: {pageOwn}");
+        // A firmware over the air (docs/PROTOCOL.md 12): the PC board, given this server's signer, takes a build of its firmware into a
+        // file as a board its other app slot, restarts into it and comes back with it - running; with --ota-back it comes back with the
+        // one it had - went back. Without --ota it takes none: its HELLO says no signer, and the server sends none. All of it from
+        // an address of its own, every half second at most: the owner's requests a minute stay for the checks after.
+        string signer = pcEnrolled?.GetProperty("signer").GetString() ?? "";
+        owner.Address = "203.0.113.14";
+        HttpResponseMessage otaAsked = await owner.Post($"/api/things/{pcId}/builds", new { });
+        string otaBuild = (await Body(otaAsked))?.GetProperty("id").GetString() ?? "";
+        JsonElement? otaBuilt = null;
+        for (int i = 0; i < 300; i++)
+        {
+            otaBuilt = await owner.Json($"/api/builds/{otaBuild}");
+            if (otaBuilt?.GetProperty("state").GetString() is "done" or "failed")
+            {
+                break;
+            }
+
+            await Task.Delay(100);
+        }
+
+        string otaVersion = otaBuilt?.GetProperty("version").GetString() ?? "";
+        byte[] otaApp = await (await owner.Get($"/api/builds/{otaBuild}/owlos.bin")).Content.ReadAsByteArrayAsync();
+        string otaFile = Path.Combine(pcOut, "ota.bin");
+        File.Delete(otaFile);
+        // Until the builds list says what is wanted of its controller: the panel's view of a board that came back
+        async Task<JsonElement?> BuildsUntil(Func<JsonElement, bool> wanted)
+        {
+            JsonElement? list = null;
+            for (int i = 0; i < 60; i++)
+            {
+                list = await owner.Json($"/api/things/{pcId}/builds");
+                if (list?.ValueKind == JsonValueKind.Object && wanted(list.Value))
+                {
+                    break;
+                }
+
+                await Task.Delay(500);
+            }
+
+            return list;
+        }
+
+        static string StateOf(JsonElement list) =>
+            list.GetProperty("update").ValueKind == JsonValueKind.Object ? list.GetProperty("update").GetProperty("state").GetString() ?? "" : "";
+
+        (Process air, List<string> airSaid) = StartPcBoard(pcFolder, pcOut, pcLine, "", "", ["--signer", signer, "--ota", otaFile]);
+        JsonElement? airUp = await BuildsUntil(l => l.GetProperty("air").GetBoolean());
+        HttpResponseMessage otaSend = await owner.Post($"/api/builds/{otaBuild}/send", new { });
+        JsonElement? otaSent = await Body(otaSend);
+        HttpResponseMessage othersSend = await fresh.Post($"/api/builds/{otaBuild}/send", new { });
+        string? otaKept = await Said(airSaid, "firmware over the air: kept", TimeSpan.FromSeconds(30));
+        string? otaRestarted = await Said(airSaid, "restarted into firmware", TimeSpan.FromSeconds(30));
+        JsonElement? otaRan = await BuildsUntil(l => StateOf(l) is "running" or "went_back" or "refused" or "failed");
+        byte[] otaWritten = File.Exists(otaFile) ? await File.ReadAllBytesAsync(otaFile) : [];
+        string otaFirmware = (await owner.Json($"/api/things/{pcId}"))?.GetProperty("thing").GetProperty("firmware").GetString() ?? "";
+        HttpResponseMessage otaAgain = await owner.Post($"/api/builds/{otaBuild}/send", new { });
+        string? airSummary = await StopPcBoard(air, airSaid);
+        JsonElement otaUpdate = otaRan?.ValueKind == JsonValueKind.Object ? otaRan.Value.GetProperty("update") : default;
+        Check("owlpc: given this server's signer, a build sent over the air -> it takes it signed, whole, restarts into it and comes back with it: " +
+              "running; another person's -> 404; again -> 409, it runs it",
+            signer.Length == 22 && airUp?.GetProperty("signer").GetString() == signer && airUp?.GetProperty("air").GetBoolean() == true &&
+            otaSend.StatusCode == HttpStatusCode.OK && otaSent?.GetProperty("state").GetString() == "waiting" && (int)othersSend.StatusCode == 404 &&
+            otaKept?.Contains($"firmware {otaVersion}") == true && otaRestarted?.Contains(otaVersion) == true &&
+            otaUpdate.ValueKind == JsonValueKind.Object && otaUpdate.GetProperty("state").GetString() == "running" &&
+            otaUpdate.GetProperty("sent").GetInt64() == otaApp.Length && otaApp.Length > 80 && otaWritten.SequenceEqual(otaApp) &&
+            otaFirmware == otaVersion && (int)otaAgain.StatusCode == 409 && Counted(airSummary, "firmwares") == 1,
+            $"signer '{signer}', {(int)otaSend.StatusCode} {otaSent}, another's {(int)othersSend.StatusCode}; {otaKept ?? "not kept"}; " +
+            $"{otaRestarted ?? "no restart"}; {otaRan}; {otaWritten.Length} B of {otaApp.Length}; firmware '{otaFirmware}' of '{otaVersion}'; " +
+            $"again {(int)otaAgain.StatusCode}; {airSummary ?? "no summary"}; it said: {SaidSoFar(airSaid)}");
+
+        (Process back, List<string> backSaid) = StartPcBoard(pcFolder, pcOut, pcLine, "", "", ["--signer", signer, "--ota", otaFile, "--ota-back"]);
+        string backFirmware = "";                                // up again: it says the firmware it was built with
+        for (int i = 0; i < 60 && (backFirmware.Length == 0 || backFirmware == otaVersion); i++)
+        {
+            await Task.Delay(500);
+            backFirmware = (await owner.Json($"/api/things/{pcId}"))?.GetProperty("thing").GetProperty("firmware").GetString() ?? "";
+        }
+
+        HttpResponseMessage backSend = await owner.Post($"/api/builds/{otaBuild}/send", new { });
+        string? backSaidIt = await Said(backSaid, $"the new firmware {otaVersion} did not", TimeSpan.FromSeconds(30));
+        JsonElement? wentBack = await BuildsUntil(l => StateOf(l) is "went_back" or "running" or "refused" or "failed");
+        string? backSummary = await StopPcBoard(back, backSaid);
+        JsonElement backUpdate = wentBack?.ValueKind == JsonValueKind.Object ? wentBack.Value.GetProperty("update") : default;
+        Check("owlpc: one that does not reach its server -> it comes back with the firmware it had, and the update went back",
+            backFirmware == "0.1.0" && backSend.StatusCode == HttpStatusCode.OK && backSaidIt?.Contains($"back to {backFirmware}") == true &&
+            backUpdate.ValueKind == JsonValueKind.Object && backUpdate.GetProperty("state").GetString() == "went_back" &&
+            backUpdate.GetProperty("words").GetString()?.Contains(backFirmware) == true && Counted(backSummary, "firmwares") == 1,
+            $"firmware '{backFirmware}', {(int)backSend.StatusCode}; {backSaidIt ?? "said nothing of it"}; {wentBack}; {backSummary ?? "no summary"}; " +
+            $"it said: {SaidSoFar(backSaid)}");
+
+        (Process plain, List<string> plainSaid) = StartPcBoard(pcFolder, pcOut, pcLine, "");
+        JsonElement? plainUp = await BuildsUntil(l => !l.GetProperty("air").GetBoolean());
+        HttpResponseMessage plainSend = await owner.Post($"/api/builds/{otaBuild}/send", new { });
+        string plainWhy = await plainSend.Content.ReadAsStringAsync();
+        await StopPcBoard(plain, plainSaid);
+        Check("owlpc: without --ota it takes no firmware over the air: its HELLO says no signer, and sending it one -> 409 conflict, why",
+            plainUp?.GetProperty("air").GetBoolean() == false && (int)plainSend.StatusCode == 409 && await Code(plainSend) == "conflict" &&
+            plainWhy.Contains("over USB"),
+            $"{plainUp}; {(int)plainSend.StatusCode} {plainWhy}");
+        owner.Address = "203.0.113.10";
+
         await owner.Send(HttpMethod.Delete, $"/api/dashboards/{newsDashId}", null);
         await owner.Send(HttpMethod.Delete, $"/api/dashboards/{pcDashId}", null);
         HttpResponseMessage pcGone = await owner.Send(HttpMethod.Delete, $"/api/things/{pcId}", null);
@@ -1349,6 +1562,63 @@ return failed == 0 ? 0 : 1;
 
 // -- helpers ----------------------------------------------------------------
 
+// A stand-in for the firmware's sources and ESP-IDF in the run folder: its BUILD.BAT (build.sh off Windows)
+// writes what ESP-IDF leaves in OWL_BDIR - project_description.json, flash_args and the parts - with the
+// screens and the id the server gave it (OWL_BUILT) inside owlos.bin. That begins as an app's image does,
+// as far as a board reads one: ESP-IDF's magic, esp_app_desc_t's at 32 and the version at 48 - 0.1.0, the
+// stand-in's OWLOS_VERSION, and the id - so the PC board takes it over the air and says which it runs.
+static void FakeFirmware(string run)
+{
+    string src = Path.Combine(run, "fw", "src");
+    string idf = Path.Combine(run, "fw", "idf");
+    Directory.CreateDirectory(Path.Combine(src, "components", "owl_proto", "include"));
+    Directory.CreateDirectory(Path.Combine(src, "main"));
+    Directory.CreateDirectory(Path.Combine(idf, "tools", "cmake"));
+    File.WriteAllText(Path.Combine(src, "components", "owl_proto", "include", "owl_version.h"), "#pragma once\n#define OWLOS_VERSION \"0.1.0\"\n");
+    File.WriteAllText(Path.Combine(src, "CMakeLists.txt"), "project(owlos)\n");
+    File.WriteAllText(Path.Combine(src, "main", "main.c"), "int main(void) { return 0; }\n");
+    File.WriteAllText(Path.Combine(idf, "export.bat"), "");
+    File.WriteAllText(Path.Combine(idf, "export.sh"), "");
+    File.WriteAllText(Path.Combine(idf, "tools", "cmake", "version.cmake"), "set(IDF_VERSION_MAJOR 5)\nset(IDF_VERSION_MINOR 5)\nset(IDF_VERSION_PATCH 0)\n");
+    byte[] head = new byte[48];
+    head[0] = 0xE9;                                            // ESP-IDF's image magic
+    BitConverter.GetBytes(0xABCD5432u).CopyTo(head, 32);       // esp_app_desc_t's magic; its version follows, at 48
+    File.WriteAllBytes(Path.Combine(src, "head.bin"), head);
+    File.WriteAllBytes(Path.Combine(src, "zeros.bin"), new byte[32]);
+    File.WriteAllText(Path.Combine(src, "BUILD.BAT"), string.Join("\r\n",
+        "@echo off",
+        "echo [1/2] Building C object for %~1 in %~dp0",
+        "mkdir \"%OWL_BDIR%\\bootloader\" 2>nul",
+        "mkdir \"%OWL_BDIR%\\partition_table\" 2>nul",
+        "echo {\"target\": \"%~1\", \"project_version\": \"1\"} > \"%OWL_BDIR%\\project_description.json\"",
+        "> \"%OWL_BDIR%\\flash_args\" echo --flash_mode dio --flash_freq 40m --flash_size 4MB",
+        ">> \"%OWL_BDIR%\\flash_args\" echo 0x1000 bootloader/bootloader.bin",
+        ">> \"%OWL_BDIR%\\flash_args\" echo 0x10000 owlos.bin",
+        ">> \"%OWL_BDIR%\\flash_args\" echo 0x8000 partition_table/partition-table.bin",
+        "for /f \"tokens=3\" %%I in ('findstr /b /c:\"#define OWL_BUILD_ID\" \"%OWL_BUILT%\\built_id.h\"') do set OWL_ID=%%~I",
+        "<nul set /p \"=0.1.0+%OWL_ID%\" > \"%OWL_BDIR%\\version.txt\"",
+        "copy /b \"%~dp0head.bin\" + \"%OWL_BDIR%\\version.txt\" + \"%~dp0zeros.bin\" + \"%OWL_BUILT%\\built_id.h\" + \"%OWL_BUILT%\\built_screens.h\" " +
+        "\"%OWL_BDIR%\\owlos.bin\" >nul 2>nul",
+        "> \"%OWL_BDIR%\\bootloader\\bootloader.bin\" echo boot",
+        "> \"%OWL_BDIR%\\partition_table\\partition-table.bin\" echo table",
+        "echo [2/2] Linking owlos.elf",
+        ""));
+    File.WriteAllText(Path.Combine(src, "build.sh"), string.Join("\n",
+        "#!/usr/bin/env bash",
+        "here=\"$(cd \"$(dirname \"$0\")\" && pwd)\"",
+        "echo \"[1/2] Building C object for $1 in $here/\"",
+        "mkdir -p \"$OWL_BDIR/bootloader\" \"$OWL_BDIR/partition_table\"",
+        "printf '{\"target\": \"%s\", \"project_version\": \"1\"}\\n' \"$1\" > \"$OWL_BDIR/project_description.json\"",
+        "printf -- '--flash_mode dio --flash_freq 40m --flash_size 4MB\\n0x1000 bootloader/bootloader.bin\\n0x10000 owlos.bin\\n" +
+        "0x8000 partition_table/partition-table.bin\\n' > \"$OWL_BDIR/flash_args\"",
+        "id=\"$(sed -n 's/^#define OWL_BUILD_ID \"\\(.*\\)\"/\\1/p' \"$OWL_BUILT/built_id.h\")\"",
+        "{ cat \"$here/head.bin\"; printf '%s' \"0.1.0+$id\"; cat \"$here/zeros.bin\" \"$OWL_BUILT/built_id.h\" \"$OWL_BUILT/built_screens.h\"; } > \"$OWL_BDIR/owlos.bin\"",
+        "echo boot > \"$OWL_BDIR/bootloader/bootloader.bin\"",
+        "echo table > \"$OWL_BDIR/partition_table/partition-table.bin\"",
+        "echo '[2/2] Linking owlos.elf'",
+        ""));
+}
+
 async Task StartServer(string extra = "")
 {
     ProcessStartInfo psi = ServerStart(extra);
@@ -1579,7 +1849,7 @@ static string ServerRoot([System.Runtime.CompilerServices.CallerFilePath] string
 
 // The PC board (firmware\pc\build\owlpc.exe). Its setup line goes on its input: never on its command line
 // (a process list shows that) nor in a file. It runs while that input is open; what it says is kept line by line.
-static (Process Board, List<string> Said) StartPcBoard(string folder, string outDir, SetupLine line, string loss, string screen = "")
+static (Process Board, List<string> Said) StartPcBoard(string folder, string outDir, SetupLine line, string loss, string screen = "", string[]? more = null)
 {
     ProcessStartInfo psi = new ProcessStartInfo(Path.Combine(folder, "build", "owlpc.exe"))
     {
@@ -1600,6 +1870,11 @@ static (Process Board, List<string> Said) StartPcBoard(string folder, string out
     {
         psi.ArgumentList.Add("--screen");
         psi.ArgumentList.Add(screen);
+    }
+
+    foreach (string a in more ?? [])
+    {
+        psi.ArgumentList.Add(a);
     }
 
     Process board = Process.Start(psi)!;

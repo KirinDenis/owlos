@@ -2,6 +2,10 @@
 # build folder; a line here changes them all at the next build.
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# A firmware that comes over the air runs on trial: unless it says it reached its server, the bootloader
+# starts the one before it again (docs/PROTOCOL.md 12).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 

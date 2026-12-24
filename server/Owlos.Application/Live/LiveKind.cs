@@ -35,4 +35,10 @@ public static class LiveKind
 
     /// <summary>A firmware build of the controller is queued, running, done or failed (Name: the build's id, Value: its state).</summary>
     public const string Build = "build";
+
+    /// <summary>
+    /// A firmware sent over the air to the controller (docs/PROTOCOL.md 12) is waiting, sending, written, running, went_back,
+    /// refused or failed (Name: the update's id, Value: its state, Driver: how many of its bytes the controller has).
+    /// </summary>
+    public const string Update = "update";
 }

@@ -20,6 +20,8 @@
 #define WAIT_REFUSED_MS (60u * 60u * 1000u)
 #define WAIT_VERSION_MS (60u * 60u * 1000u)
 #define BUSY_PAUSE_MS (60u * 1000u)
+/** A firmware kept: it restarts into it this long after the ACK, so a DONE sent again gets its answer too. */
+#define FIRMWARE_RESTART_MS 2000u
 #define REPLAY_WIDTH 64u
 
 static void say(owl_link *l, const char *format, ...)
@@ -72,6 +74,11 @@ static void transfer_cancel(owl_link *l)
 {
     if (l->tr_on && l->tr_kind == OWL_KIND_FRAME && l->hooks.frame_end) {
         l->hooks.frame_end(l->hooks.ctx, l->tr_device, false);
+    }
+    if (l->tr_on && l->tr_kind == OWL_KIND_FIRMWARE) {
+        uint8_t digest[32];
+        owl_port_sha256_end(digest);        // the hash in parts is free for the next one
+        l->hooks.firmware_end(l->hooks.ctx, false);
     }
     free(l->tr_bytes);
     l->tr_bytes = NULL;
@@ -159,13 +166,22 @@ static void put(owl_link *l, uint8_t type, size_t len, bool last, uint64_t now)
     send_out(l, now);
 }
 
+/** No signer: what the HELLO of a firmware that takes none over the air says (docs/PROTOCOL.md 12). */
+static const uint8_t NO_SIGNER[OWL_SIGNER] = {0};
+
+/** Whether it takes any firmware over the air: it has a slot to write, and a signer. */
+static bool takes_any_firmware(const owl_link *l)
+{
+    return l->hooks.firmware_begin != NULL && memcmp(l->signer, NO_SIGNER, OWL_SIGNER) != 0;
+}
+
 static void send_hello(owl_link *l, uint64_t now)
 {
     owl_port_random(l->board_nonce, OWL_NONCE);
     l->hello_count++;
     l->hello_declaration = owl_values_declaration_crc(l->values);
 
-    uint8_t body[224];
+    uint8_t body[320];
     owl_w w;
     owl_w_init(&w, body, sizeof body);
     owl_w_u32(&w, l->boot);
@@ -178,15 +194,15 @@ static void send_hello(owl_link *l, uint64_t now)
     owl_w_u32(&w, l->wiring_crc);
     owl_w_u32(&w, l->hello_declaration);
     owl_w_u16(&w, (uint16_t)(max_body(l) + OWL_HEADER + OWL_TAG));
-    if (l->built_count > 0) {
-        // the screens it draws itself (docs/PROTOCOL.md 8): a firmware with none says nothing here
-        int count = l->built_count > OWL_MAX_DISPLAYS ? OWL_MAX_DISPLAYS : l->built_count;
-        owl_w_u8(&w, (uint8_t)count);
-        for (int i = 0; i < count; i++) {
-            owl_w_str8(&w, l->built_device[i]);
-            owl_w_u32(&w, l->built_key[i]);
-        }
+    // the screens it draws itself (docs/PROTOCOL.md 8), none for a firmware built with none
+    int count = l->built_count > OWL_MAX_DISPLAYS ? OWL_MAX_DISPLAYS : l->built_count;
+    owl_w_u8(&w, (uint8_t)count);
+    for (int i = 0; i < count; i++) {
+        owl_w_str8(&w, l->built_device[i]);
+        owl_w_u32(&w, l->built_key[i]);
     }
+    // whose firmware it takes over the air (docs/PROTOCOL.md 12): zeros from a firmware that takes none
+    owl_w_bytes(&w, takes_any_firmware(l) ? l->signer : NO_SIGNER, OWL_SIGNER);
 
     uint8_t prefix[OWL_HELLO_PREFIX];
     prefix[0] = OWL_VERSION;
@@ -362,6 +378,14 @@ static void write_ping(owl_link *l, owl_w *w)
 void owl_link_tick(owl_link *l, uint64_t now)
 {
     if (l->stage == OWL_LINK_OFF) {
+        return;
+    }
+    if (l->restart_due != 0 && now >= l->restart_due) {
+        l->restart_due = 0;
+        say(l, "restart into the new firmware");
+        if (l->hooks.restart) {
+            l->hooks.restart(l->hooks.ctx);
+        }
         return;
     }
     if (l->stage == OWL_LINK_WAIT) {
@@ -615,6 +639,17 @@ static void frame_pixels(void *ctx, const uint16_t *px, size_t n)
     }
 }
 
+/** Whether it takes firmware signed by this key (docs/PROTOCOL.md 12): it has a slot to write, a signer, and the key is its signer's. */
+static bool takes_firmware(const owl_link *l, const uint8_t key[OWL_PUBLIC_KEY])
+{
+    if (!takes_any_firmware(l)) {
+        return false;
+    }
+    uint8_t digest[32];
+    owl_port_sha256(key, OWL_PUBLIC_KEY, digest);
+    return memcmp(digest, l->signer, OWL_SIGNER) == 0;
+}
+
 static void on_start(owl_link *l, const owl_header *h, owl_r *r)
 {
     uint8_t number = owl_r_u8(r);
@@ -624,12 +659,21 @@ static void on_start(owl_link *l, const owl_header *h, owl_r *r)
     uint32_t crc = owl_r_u32(r);
     uint16_t chunk = owl_r_u16(r);
     uint16_t chunks = owl_r_u16(r);
-    if (r->bad || kind < OWL_KIND_WIRING || kind > OWL_KIND_HISTORIES) {
+    uint8_t key[OWL_PUBLIC_KEY];
+    uint8_t signature[OWL_SIGNATURE];
+    const bool firmware = kind == OWL_KIND_FIRMWARE;
+    if (firmware) {
+        owl_r_bytes(r, key, sizeof key);
+        owl_r_bytes(r, signature, sizeof signature);
+    }
+    if (r->bad || kind < OWL_KIND_WIRING || kind > OWL_KIND_FIRMWARE) {
         return;
     }
 
     uint8_t status = OWL_START_SEND;
-    int shown = kind == OWL_KIND_WIRING ? -1 : display_index(l, device);
+    // a frame, a screen's settings, values or histories are for one of its displays
+    const bool for_display = kind != OWL_KIND_WIRING && !firmware;
+    int shown = for_display ? display_index(l, device) : -1;
     // a screen's values and histories are news for what it shows: never what it has
     const bool news = kind == OWL_KIND_VALUES || kind == OWL_KIND_HISTORIES;
     if (kind == OWL_KIND_WIRING && l->wiring_bytes_crc != 0 && l->wiring_bytes_crc == crc) {
@@ -638,7 +682,7 @@ static void on_start(owl_link *l, const owl_header *h, owl_r *r)
         status = OWL_START_HAVE;
     } else if (kind == OWL_KIND_WIRING && size > OWL_WIRING_MAX) {
         status = OWL_START_TOO_BIG;
-    } else if (kind != OWL_KIND_WIRING && shown < 0) {
+    } else if (for_display && shown < 0) {
         status = OWL_START_TOO_BIG;             // not one of its displays
     } else if (kind == OWL_KIND_SCREEN && (size > OWL_SCREEN_SETTINGS_MAX || !l->hooks.screen)) {
         status = OWL_START_TOO_BIG;             // more than it takes, or a firmware that draws no screen itself
@@ -646,18 +690,27 @@ static void on_start(owl_link *l, const owl_header *h, owl_r *r)
         status = OWL_START_TOO_BIG;
     } else if (kind == OWL_KIND_HISTORIES && (size > OWL_SCREEN_HISTORIES_MAX || !l->hooks.screen_histories)) {
         status = OWL_START_TOO_BIG;
+    } else if (firmware && (size == 0 || !takes_firmware(l, key))) {
+        status = OWL_START_TOO_BIG;             // no slot to write, no signer, or another key's firmware
     } else {
         // a START again (its ACK was lost) begins the same transfer again: no DATA came before its ACK
         transfer_cancel(l);
-        size_t need = kind == OWL_KIND_FRAME ? OWL_FRAME_WORK : (size > 0 ? size : 1);
-        l->tr_bytes = (uint8_t *)malloc(need);
+        // a frame is drawn as it comes and a firmware goes to its slot as it comes: neither is held whole
+        uint8_t *bytes = NULL;
+        if (!firmware) {
+            size_t need = kind == OWL_KIND_FRAME ? OWL_FRAME_WORK : (size > 0 ? size : 1);
+            bytes = (uint8_t *)malloc(need);
+        }
+        l->tr_bytes = bytes;
         uint32_t pixels = 0;
-        if (l->tr_bytes == NULL) {
+        if (!firmware && l->tr_bytes == NULL) {
             status = OWL_START_BUSY;
         } else if (kind == OWL_KIND_FRAME && (!l->hooks.frame_begin || !l->hooks.frame_begin(l->hooks.ctx, device, &pixels))) {
             free(l->tr_bytes);
             l->tr_bytes = NULL;
             status = OWL_START_TOO_BIG;
+        } else if (firmware && !l->hooks.firmware_begin(l->hooks.ctx, size)) {
+            status = OWL_START_TOO_BIG;         // bigger than its slot, or the slot did not open
         } else {
             l->tr_on = true;
             l->tr_number = number;
@@ -670,9 +723,15 @@ static void on_start(owl_link *l, const owl_header *h, owl_r *r)
             l->tr_next = 0;
             l->tr_filled = 0;
             l->tr_running = 0;
-            l->tr_frame_good = true;
+            l->tr_good = true;
             if (kind == OWL_KIND_FRAME) {
                 owl_frame_begin(&l->frame, pixels, l->tr_bytes, frame_pixels, l);
+            }
+            if (firmware) {
+                memcpy(l->tr_key, key, sizeof key);
+                memcpy(l->tr_signature, signature, sizeof signature);
+                owl_port_sha256_begin();
+                say(l, "a firmware over the air: %u bytes", (unsigned)size);
             }
         }
     }
@@ -694,10 +753,15 @@ static void on_data(owl_link *l, const owl_header *h, owl_r *r)
         uint32_t length = l->tr_size - at < l->tr_chunk ? l->tr_size - at : l->tr_chunk;
         if (at < l->tr_size && len == length) {
             l->tr_running = owl_crc32(l->tr_running, bytes, len);
-            if (l->tr_kind != OWL_KIND_FRAME) {
+            if (l->tr_kind == OWL_KIND_FIRMWARE) {
+                owl_port_sha256_add(bytes, len);
+                if (l->tr_good && !l->hooks.firmware_write(l->hooks.ctx, bytes, len)) {
+                    l->tr_good = false;             // the slot would not take it: its DONE says so
+                }
+            } else if (l->tr_kind != OWL_KIND_FRAME) {
                 memcpy(l->tr_bytes + at, bytes, len);
-            } else if (l->tr_frame_good) {
-                l->tr_frame_good = owl_frame_feed(&l->frame, bytes, len);
+            } else if (l->tr_good) {
+                l->tr_good = owl_frame_feed(&l->frame, bytes, len);
             }
             l->tr_filled += length;
             l->tr_next++;
@@ -709,7 +773,28 @@ static void on_data(owl_link *l, const owl_header *h, owl_r *r)
     send_ack(l, h->seq, more, sizeof more);
 }
 
-static void on_done(owl_link *l, const owl_header *h, owl_r *r)
+/** A firmware's DONE (docs/PROTOCOL.md 12): whole, then its signature over what came under the key its START named, then its slot. */
+static uint8_t firmware_done(owl_link *l, bool whole)
+{
+    uint8_t digest[32];
+    owl_port_sha256_end(digest);
+    if (!whole) {
+        l->hooks.firmware_end(l->hooks.ctx, false);
+        return OWL_DONE_CRC;
+    }
+    if (!owl_port_verify(l->tr_key, digest, l->tr_signature)) {
+        say(l, "a firmware whose signature does not hold: not taken");
+        l->hooks.firmware_end(l->hooks.ctx, false);
+        return OWL_DONE_UNSIGNED;
+    }
+    if (!l->tr_good) {
+        l->hooks.firmware_end(l->hooks.ctx, false);
+        return OWL_DONE_UNUSABLE;
+    }
+    return l->hooks.firmware_end(l->hooks.ctx, true);
+}
+
+static void on_done(owl_link *l, const owl_header *h, owl_r *r, uint64_t now)
 {
     uint8_t number = owl_r_u8(r);
     if (r->bad) {
@@ -722,7 +807,14 @@ static void on_done(owl_link *l, const owl_header *h, owl_r *r)
         result = OWL_DONE_CRC;
     } else {
         bool whole = l->tr_next == l->tr_chunks && l->tr_filled == l->tr_size && l->tr_running == l->tr_crc;
-        if (!whole) {
+        if (l->tr_kind == OWL_KIND_FIRMWARE) {
+            result = firmware_done(l, whole);
+            if (result == OWL_DONE_KEPT) {
+                l->firmwares++;
+                l->restart_due = now + FIRMWARE_RESTART_MS;
+                say(l, "the new firmware is written: it starts in a moment, on trial");
+            }
+        } else if (!whole) {
             result = OWL_DONE_CRC;
         } else if (l->tr_kind == OWL_KIND_WIRING) {
             result = l->hooks.wiring ? l->hooks.wiring(l->hooks.ctx, l->tr_bytes, l->tr_size, l->tr_crc) : OWL_DONE_UNUSABLE;
@@ -743,7 +835,7 @@ static void on_done(owl_link *l, const owl_header *h, owl_r *r)
             result = l->hooks.screen_histories ? l->hooks.screen_histories(l->hooks.ctx, l->tr_device, l->tr_bytes, l->tr_size)
                                                : OWL_DONE_UNUSABLE;
         } else {
-            result = l->tr_frame_good && owl_frame_end(&l->frame) ? OWL_DONE_KEPT : OWL_DONE_UNUSABLE;
+            result = l->tr_good && owl_frame_end(&l->frame) ? OWL_DONE_KEPT : OWL_DONE_UNUSABLE;
         }
         if (l->tr_kind == OWL_KIND_FRAME) {
             if (l->hooks.frame_end) {
@@ -887,7 +979,7 @@ void owl_link_packet(owl_link *l, uint8_t *d, size_t n, uint64_t now)
         on_data(l, &h, &r);
         break;
     case OWL_DONE:
-        on_done(l, &h, &r);
+        on_done(l, &h, &r, now);
         break;
     case OWL_ERROR:
         on_error(l, &r, now);

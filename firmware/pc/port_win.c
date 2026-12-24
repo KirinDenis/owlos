@@ -1,5 +1,5 @@
-// owl_port.h on Windows: AES-128-GCM, HMAC-SHA256 and random bytes from CNG
-// (bcrypt.dll), which every Windows since 7 has.
+// owl_port.h on Windows: AES-128-GCM, HMAC-SHA256, SHA-256, the ECDSA P-256
+// check and random bytes from CNG (bcrypt.dll), which every Windows since 7 has.
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
@@ -11,6 +11,9 @@
 
 static BCRYPT_ALG_HANDLE aes_gcm;
 static BCRYPT_ALG_HANDLE hmac_sha256;
+static BCRYPT_ALG_HANDLE sha256;
+static BCRYPT_ALG_HANDLE ecdsa_p256;
+static BCRYPT_HASH_HANDLE in_parts;         // the one hash in parts: a firmware coming over the air
 
 static void open_providers(void)
 {
@@ -20,6 +23,12 @@ static void open_providers(void)
     }
     if (hmac_sha256 == NULL) {
         BCryptOpenAlgorithmProvider(&hmac_sha256, BCRYPT_SHA256_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+    }
+    if (sha256 == NULL) {
+        BCryptOpenAlgorithmProvider(&sha256, BCRYPT_SHA256_ALGORITHM, NULL, 0);
+    }
+    if (ecdsa_p256 == NULL) {
+        BCryptOpenAlgorithmProvider(&ecdsa_p256, BCRYPT_ECDSA_P256_ALGORITHM, NULL, 0);
     }
 }
 
@@ -88,4 +97,68 @@ void owl_port_hmac(const uint8_t *key, size_t key_len, const uint8_t *a, size_t 
 void owl_port_random(uint8_t *out, size_t len)
 {
     BCryptGenRandom(NULL, out, (ULONG)len, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+}
+
+void owl_port_sha256(const uint8_t *data, size_t len, uint8_t out[32])
+{
+    open_providers();
+    BCRYPT_HASH_HANDLE h = NULL;
+    if (BCryptCreateHash(sha256, &h, NULL, 0, NULL, 0, 0) != 0 || (len > 0 && BCryptHashData(h, (PUCHAR)data, (ULONG)len, 0) != 0) ||
+        BCryptFinishHash(h, out, 32, 0) != 0) {
+        memset(out, 0, 32);
+    }
+    if (h != NULL) {
+        BCryptDestroyHash(h);
+    }
+}
+
+void owl_port_sha256_begin(void)
+{
+    open_providers();
+    if (in_parts != NULL) {
+        BCryptDestroyHash(in_parts);
+        in_parts = NULL;
+    }
+    BCryptCreateHash(sha256, &in_parts, NULL, 0, NULL, 0, 0);
+}
+
+void owl_port_sha256_add(const uint8_t *data, size_t len)
+{
+    if (in_parts != NULL && len > 0) {
+        BCryptHashData(in_parts, (PUCHAR)data, (ULONG)len, 0);
+    }
+}
+
+void owl_port_sha256_end(uint8_t out[32])
+{
+    if (in_parts == NULL || BCryptFinishHash(in_parts, out, 32, 0) != 0) {
+        memset(out, 0, 32);                  // a digest no signature holds for
+    }
+    if (in_parts != NULL) {
+        BCryptDestroyHash(in_parts);
+        in_parts = NULL;
+    }
+}
+
+bool owl_port_verify(const uint8_t key[65], const uint8_t digest[32], const uint8_t signature[64])
+{
+    open_providers();
+    if (key[0] != 0x04) {
+        return false;
+    }
+    struct {
+        BCRYPT_ECCKEY_BLOB head;
+        uint8_t xy[64];
+    } blob;
+    blob.head.dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+    blob.head.cbKey = 32;
+    memcpy(blob.xy, key + 1, 64);
+    BCRYPT_KEY_HANDLE k = NULL;
+    // CNG takes only a point on the curve
+    if (BCryptImportKeyPair(ecdsa_p256, NULL, BCRYPT_ECCPUBLIC_BLOB, &k, (PUCHAR)&blob, sizeof blob, 0) != 0) {
+        return false;
+    }
+    NTSTATUS status = BCryptVerifySignature(k, NULL, (PUCHAR)digest, 32, (PUCHAR)signature, 64, 0);
+    BCryptDestroyKey(k);
+    return status == 0;
 }

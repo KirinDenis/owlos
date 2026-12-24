@@ -30,7 +30,14 @@ for (int y0 = 0; y0 < h; y0 += ROWS) {
     gfx_pack565(&cv, out, 1);
     /* ... send out to the panel ... */
 }
+
+int16_t box[4];
+owl_screen_cell(&picture, x, y, w, h, box);    /* where w by h cells from cell x, y stand: x0 y0 x1 y1 */
 ```
+
+`owl_screen_cell` gives the box the plan gives a tile of those cells, in
+whole pixels, for a place no tile holds as well: the panel's screen editor
+marks its free cells with it (../../twin, `twin_cells`).
 
 ## What it draws
 

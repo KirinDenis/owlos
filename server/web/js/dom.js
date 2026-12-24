@@ -59,6 +59,16 @@ export function fill(el, ...children) {
   return append(el, children);
 }
 
+/** A button busy while on, not disabled: a disabled button drops the keyboard's focus. */
+export function busyButton(button, on) {
+  button.classList.toggle("disabled", on);
+  if (on) {
+    button.setAttribute("aria-disabled", "true");
+  } else {
+    button.removeAttribute("aria-disabled");
+  }
+}
+
 export function byId(id) {
   return document.getElementById(id);
 }
@@ -99,6 +109,8 @@ const ICONS = {
   copy: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
   // a USB plug on its cable
   usb: ["M9 3h6v5H9z", "M7 8h10v5a5 5 0 0 1-10 0z", "M12 18v3"],
+  // a mast and its waves: over the air
+  air: ["M12 9v12", "M9 21h6", "M8.8 5.8a4.5 4.5 0 0 0 0 6.4", "M15.2 5.8a4.5 4.5 0 0 1 0 6.4", "M6 3a8.5 8.5 0 0 0 0 12", "M18 3a8.5 8.5 0 0 1 0 12"],
   dot: ["M12 12h.01"],
 };
 

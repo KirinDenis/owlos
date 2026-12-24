@@ -25,6 +25,11 @@ function index(c) {
     chip: (id) => chips.get(id),
     driver: (id) => drivers.get(id),
     board: (id) => boards.get(id),
+    /** A chip's title ("ESP32-S3"); its id when the chip is not known. */
+    chipTitle(chipId) {
+      const chip = chips.get(chipId);
+      return chip ? chip.title : chipId;
+    },
     /** A pin's name on its chip ("GPIO 4", "A0"); the number when the chip is not known. */
     pinName(chipId, gpio) {
       const chip = chips.get(chipId);

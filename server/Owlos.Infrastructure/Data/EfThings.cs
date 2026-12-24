@@ -88,6 +88,7 @@ public sealed class EfThings : IThings
             .SetProperty(t => t.Firmware, thing.Firmware)
             .SetProperty(t => t.Board, thing.Board)
             .SetProperty(t => t.Mac, thing.Mac)
+            .SetProperty(t => t.Signer, thing.Signer)
             .SetProperty(t => t.LastReset, thing.LastReset)
             .SetProperty(t => t.HelloBoot, thing.HelloBoot)
             .SetProperty(t => t.HelloCount, thing.HelloCount)

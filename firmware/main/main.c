@@ -2,7 +2,9 @@
 // its server - the setup line, given over the USB cable; what it runs - sensors, actuators, displays and
 // their pins - is the wiring the server sends, as a person set it in the panel. The owl task owns the
 // protocol's link (owl_proto), the devices and the displays, and does it all in turn: nothing is shared. A
-// firmware built with screens of its own (built.c) draws those displays itself.
+// firmware built with screens of its own (built.c) draws those displays itself. A new firmware comes over
+// the air from the server into the other app slot, signed by its signer, and runs on trial until it
+// reaches its server (docs/PROTOCOL.md 12).
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +15,7 @@
 #include "esp_chip_info.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
@@ -29,6 +32,9 @@ static temperature_sensor_handle_t s_tsens;
 
 static const char *TAG = "owlos";
 
+/** A firmware that came over the air goes back to the one before unless it reaches its server in this long. */
+#define TRIAL_MS (5u * 60u * 1000u)
+
 owl_status status;
 
 static owl_link link_;
@@ -40,6 +46,12 @@ static volatile bool s_setup_changed;
 /* a wiring being read - a new one from the server, or the kept one at boot - before it runs: only the owl
    task reads one, and one at a time */
 static owl_wiring s_fresh;
+/* a firmware coming over the air, into the slot it does not run from */
+static const esp_partition_t *s_slot;
+static esp_ota_handle_t s_ota;
+static bool s_ota_on;
+/* this firmware came over the air and has not reached its server yet */
+static bool s_on_trial;
 
 const char *board_chip(void)
 {
@@ -178,11 +190,94 @@ static void restart(void *ctx)
     esp_restart();
 }
 
+/* -- a firmware over the air (docs/PROTOCOL.md 12): the link checks its signature, these its slot --------- */
+
+/* a firmware on trial reached its server: it stays (ESP-IDF's rollback is called off) */
+static void trial_passed(void)
+{
+    esp_ota_mark_app_valid_cancel_rollback();
+    s_on_trial = false;
+    ESP_LOGI(TAG, "the new firmware reached its server: it stays");
+}
+
+static bool firmware_begin(void *ctx, uint32_t size)
+{
+    (void)ctx;
+    if (s_on_trial) {
+        trial_passed();                     // a START comes in a session: it reached its server
+    }
+    if (s_ota_on) {
+        esp_ota_abort(s_ota);
+        s_ota_on = false;
+    }
+    s_slot = esp_ota_get_next_update_partition(NULL);
+    if (s_slot == NULL || size > s_slot->size) {
+        ESP_LOGW(TAG, "a firmware of %u bytes: no slot holds it", (unsigned)size);
+        return false;
+    }
+    // erased as it is written, a sector at a time: an erase of the whole slot first would hold the link for seconds
+    esp_err_t e = esp_ota_begin(s_slot, OTA_WITH_SEQUENTIAL_WRITES, &s_ota);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "the slot %s does not open: %s", s_slot->label, esp_err_to_name(e));
+        return false;
+    }
+    s_ota_on = true;
+    ESP_LOGI(TAG, "a firmware of %u bytes comes over the air, into %s", (unsigned)size, s_slot->label);
+    return true;
+}
+
+static bool firmware_write(void *ctx, const uint8_t *bytes, size_t len)
+{
+    (void)ctx;
+    return s_ota_on && esp_ota_write(s_ota, bytes, len) == ESP_OK;
+}
+
+static uint8_t firmware_end(void *ctx, bool keep)
+{
+    (void)ctx;
+    if (!s_ota_on) {
+        return OWL_DONE_UNUSABLE;
+    }
+    s_ota_on = false;
+    if (!keep) {
+        esp_ota_abort(s_ota);
+        return OWL_DONE_UNUSABLE;
+    }
+    // the chip's loader checks it is an app for this chip, whole by its own hash; then it starts next
+    esp_err_t e = esp_ota_end(s_ota);
+    if (e == ESP_OK) {
+        e = esp_ota_set_boot_partition(s_slot);
+    }
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "the new firmware is not an app it runs: %s", esp_err_to_name(e));
+        return OWL_DONE_UNUSABLE;
+    }
+    ESP_LOGI(TAG, "the new firmware is in %s and starts next", s_slot->label);
+    return OWL_DONE_KEPT;
+}
+
+/* a firmware on trial: it stays once it reaches its server; if TRIAL_MS passes first it goes back to the one
+   before. A restart on trial goes back as well: ESP-IDF's rollback, in the bootloader. */
+static void trial_tick(uint64_t now)
+{
+    if (link_.stage == OWL_LINK_SESSION) {
+        trial_passed();
+    } else if (now >= TRIAL_MS) {
+        ESP_LOGE(TAG, "the new firmware did not reach its server in %u minutes: back to the one before", TRIAL_MS / 60000u);
+        esp_ota_mark_app_invalid_rollback_and_reboot();
+        // it returned: there is no firmware before it to go back to
+        ESP_LOGE(TAG, "no firmware to go back to: this one stays");
+        esp_ota_mark_app_valid_cancel_rollback();
+        s_on_trial = false;
+    }
+}
+
 /* -- the owl task ---------------------------------------------------------------------------------------- */
 
-/* the setup line kept in NVS, into the link: HELLO starts once the network is there */
+/* the setup line and the signer kept in NVS, into the link: HELLO starts once the network is there */
 static bool take_setup(uint64_t now)
 {
+    store_signer_get(link_.signer);         // zeros when none: it takes no firmware over the air
     owl_setup s;
     if (!store_setup_get(&s)) {
         status.setup = false;
@@ -254,6 +349,9 @@ static void owl_task(void *arg)
             owl_link_tick(&link_, now);
         }
         built_tick(&node, &link_, now);
+        if (s_on_trial) {
+            trial_tick(now);
+        }
         if (was_stage == OWL_LINK_SESSION && link_.stage != OWL_LINK_SESSION) {
             net_look_again();               // the server was lost: maybe it moved
         }
@@ -298,6 +396,14 @@ void app_main(void)
     link_.hooks.frame_pixels = frame_pixels;
     link_.hooks.frame_end = frame_end;
     link_.hooks.restart = restart;
+    if (esp_ota_get_next_update_partition(NULL) != NULL) {
+        link_.hooks.firmware_begin = firmware_begin;    // a second app slot: it takes firmware over the air
+        link_.hooks.firmware_write = firmware_write;
+        link_.hooks.firmware_end = firmware_end;
+    }
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    s_on_trial = running != NULL && esp_ota_get_state_partition(running, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
     built_start(&link_);
     if (link_.built_count > 0) {
         link_.hooks.screen = keep_screen;
@@ -305,6 +411,9 @@ void app_main(void)
         link_.hooks.screen_histories = keep_histories;
     }
     ESP_LOGI(TAG, "OWLOS %s on %s, start %u", OWL_FIRMWARE, s_board, (unsigned)link_.boot);
+    if (s_on_trial) {
+        ESP_LOGW(TAG, "this firmware came over the air: on trial until it reaches its server, %u minutes at most", TRIAL_MS / 60000u);
+    }
 
     net_start();
     xTaskCreate(owl_task, "owl", 8192, NULL, 5, NULL);

@@ -40,53 +40,96 @@ static int band_of(const owl_picture *p)
     return p->h >= 200 ? 16 : 12;
 }
 
-void owl_screen_plan(const owl_picture *p, owl_plan *plan)
-{
-    const int columns = p->columns > 0 ? p->columns : 1;
-    const int rows = p->rows > 0 ? p->rows : 1;
-    const int n = p->tile_n < OWL_SCREEN_TILES ? p->tile_n : OWL_SCREEN_TILES;
-    plan->tile_n = n;
-    plan->lone = n == 1 && p->tiles[0].w >= columns && p->tiles[0].h >= rows ? 0 : -1;
-    plan->band = band_of(p);
-
-    /* where the grid goes: on a round display the square inside the circle; one tile alone takes a larger
-     * square, its corners past the glass, as it keeps its words on the middle line - but a graph, whose
-     * axes reach the corners, keeps to the square inside */
-    const int gap = gap_of(p);
-    const int margin = imax(1, gap - 1);
+/* where the grid stands on the glass: its edges, one cell's size and the gap between the cells */
+typedef struct {
     float l;
     float t;
     float r;
     float b;
+    float cell_w;
+    float cell_h;
+    int gap;
+    int margin;
+} grid_place;
+
+/* the one tile that fills the whole grid, or -1 */
+static int lone_of(const owl_picture *p)
+{
+    const int columns = p->columns > 0 ? p->columns : 1;
+    const int rows = p->rows > 0 ? p->rows : 1;
+    const int n = p->tile_n < OWL_SCREEN_TILES ? p->tile_n : OWL_SCREEN_TILES;
+    return n == 1 && p->tiles[0].w >= columns && p->tiles[0].h >= rows ? 0 : -1;
+}
+
+/* where the grid goes: on a round display the square inside the circle; one tile alone takes a larger
+ * square, its corners past the glass, as it keeps its words on the middle line - but a graph, whose
+ * axes reach the corners, keeps to the square inside */
+static void grid_of(const owl_picture *p, int lone, int band, grid_place *g)
+{
+    const int columns = p->columns > 0 ? p->columns : 1;
+    const int rows = p->rows > 0 ? p->rows : 1;
+    g->gap = gap_of(p);
+    g->margin = imax(1, g->gap - 1);
     if (p->round) {
         const float side = (float)imin(p->w, p->h);
-        const bool big = plan->lone >= 0 && p->tiles[0].kind != OWL_TILE_GRAPH;
+        const bool big = lone >= 0 && p->tiles[0].kind != OWL_TILE_GRAPH;
         const float inside = big ? side * 0.8f : floorf(side / 1.41421356f);
-        l = floorf(((float)p->w - inside) / 2.0f);
-        t = floorf(((float)p->h - inside) / 2.0f);
-        r = l + inside;
-        b = t + inside;
+        g->l = floorf(((float)p->w - inside) / 2.0f);
+        g->t = floorf(((float)p->h - inside) / 2.0f);
+        g->r = g->l + inside;
+        g->b = g->t + inside;
     } else {
-        l = (float)margin;
-        t = (float)(plan->band > 0 ? plan->band : margin);
-        r = (float)(p->w - margin);
-        b = (float)(p->h - margin);
+        g->l = (float)g->margin;
+        g->t = (float)(band > 0 ? band : g->margin);
+        g->r = (float)(p->w - g->margin);
+        g->b = (float)(p->h - g->margin);
     }
-    const float cell_w = (r - l - (float)(gap * (columns - 1))) / (float)columns;
-    const float cell_h = (b - t - (float)(gap * (rows - 1))) / (float)rows;
+    g->cell_w = (g->r - g->l - (float)(g->gap * (columns - 1))) / (float)columns;
+    g->cell_h = (g->b - g->t - (float)(g->gap * (rows - 1))) / (float)rows;
+}
+
+/* cells x, y, w by h of them, in whole pixels: x0 y0 x1 y1, x1 and y1 past the last */
+static void cells_at(const grid_place *g, int x, int y, int w, int h, int16_t out[4])
+{
+    const float left = g->l + (float)x * (g->cell_w + (float)g->gap);
+    const float top = g->t + (float)y * (g->cell_h + (float)g->gap);
+    out[0] = (int16_t)lroundf(left);
+    out[1] = (int16_t)lroundf(top);
+    out[2] = (int16_t)lroundf(left + (float)w * g->cell_w + (float)((w - 1) * g->gap));
+    out[3] = (int16_t)lroundf(top + (float)h * g->cell_h + (float)((h - 1) * g->gap));
+}
+
+void owl_screen_cell(const owl_picture *p, int x, int y, int w, int h, int16_t out[4])
+{
+    grid_place g;
+    grid_of(p, lone_of(p), band_of(p), &g);
+    cells_at(&g, x, y, w, h, out);
+}
+
+void owl_screen_plan(const owl_picture *p, owl_plan *plan)
+{
+    const int n = p->tile_n < OWL_SCREEN_TILES ? p->tile_n : OWL_SCREEN_TILES;
+    plan->tile_n = n;
+    plan->lone = lone_of(p);
+    plan->band = band_of(p);
+    grid_place g;
+    grid_of(p, plan->lone, plan->band, &g);
+    const int gap = g.gap;
+    const int margin = g.margin;
+    const float b = g.b;
 
     /* the sizes every tile shares, from one cell */
-    const float side = fminf(cell_w, cell_h);
+    const float side = fminf(g.cell_w, g.cell_h);
     plan->pad = imax(2, imin(14, (int)lroundf(side * 0.085f)));
 
     for (int i = 0; i < n; i++) {
         const owl_tile *tile = &p->tiles[i];
-        const float left = l + (float)tile->x * (cell_w + (float)gap);
-        const float top = t + (float)tile->y * (cell_h + (float)gap);
-        plan->x0[i] = (int16_t)lroundf(left);
-        plan->y0[i] = (int16_t)lroundf(top);
-        plan->x1[i] = (int16_t)lroundf(left + (float)tile->w * cell_w + (float)((tile->w - 1) * gap));
-        plan->y1[i] = (int16_t)lroundf(top + (float)tile->h * cell_h + (float)((tile->h - 1) * gap));
+        int16_t at[4];
+        cells_at(&g, tile->x, tile->y, tile->w, tile->h, at);
+        plan->x0[i] = at[0];
+        plan->y0[i] = at[1];
+        plan->x1[i] = at[2];
+        plan->y1[i] = at[3];
     }
 
     /* the rows free under each tile, to the next tile under it or to the glass's foot, a gap at most */

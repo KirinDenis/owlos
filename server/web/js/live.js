@@ -1,11 +1,12 @@
 // The live events (GET /api/live, server-sent events): a value changed, a
-// controller went online or offline, a wiring was taken, a dashboard was saved.
+// controller went online or offline, a wiring was taken, a dashboard was saved,
+// a build or a firmware sent over the air moved on.
 // One stream per page.
 // The server ends each stream after five minutes and the browser comes back by
 // itself; the events of a gap are not sent again, so after one the page is
 // told to read its data again (onAgain).
 
-const KINDS = ["value", "online", "offline", "wish", "wiring", "wiring_taken", "key", "removed", "screen", "dashboard"];
+const KINDS = ["value", "online", "offline", "wish", "wiring", "wiring_taken", "key", "removed", "screen", "dashboard", "build", "update"];
 const handlers = new Map();
 const stateHandlers = [];
 const againHandlers = [];

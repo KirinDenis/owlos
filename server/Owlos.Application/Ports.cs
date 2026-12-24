@@ -292,6 +292,16 @@ public interface IFirmwareBuilds
     Task<int> CountSince(Guid ownerId, DateTimeOffset since);
 }
 
+/// <summary>The firmware sent over the air (FirmwareUpdate): a row per update, which firmware went to which controller.</summary>
+public interface IFirmwareUpdates
+{
+    Task Add(FirmwareUpdate update);
+    /// <summary>Written over.</summary>
+    Task Save(FirmwareUpdate update);
+    /// <summary>A controller's last update; null when it had none.</summary>
+    Task<FirmwareUpdate?> LastOf(Guid thingId);
+}
+
 /// <summary>
 /// Builds the OWLOS firmware with ESP-IDF (Infrastructure: firmware\BUILD.BAT, or build.sh, in a build
 /// folder of the server's own per chip), and keeps what it built, by key, and what each build said, by
@@ -314,6 +324,8 @@ public interface IFirmwareBuilder
     void Say(Guid buildId, string line);
     /// <summary>A built firmware's file, manifest.json or one of its parts, as a path; null when it has no such file.</summary>
     string? FileOf(string key, string name);
+    /// <summary>Such a file's bytes, whole (the app a firmware over the air sends); null when it has no such file.</summary>
+    Task<byte[]?> Read(string key, string name);
     /// <summary>A build's log from that byte on: whole lines, at most max bytes of them.</summary>
     BuildLogPart Log(Guid buildId, long from, int max);
 }

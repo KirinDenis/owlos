@@ -16,30 +16,12 @@ import { shell, title, say } from "../shell.js";
 import { catalog } from "../catalog.js";
 import { modal, ask } from "../dialog.js";
 import { valueTile, waiting, historyHref } from "../tiles.js";
+import { KINDS, SHOWS_VALUE, GRAPH_SPANS, MAX_COLUMNS, MAX_ROWS, defaultName, offered as offeredFor, fits, freeSpot } from "../tilekinds.js";
 
-// The server's own limits of a dashboard (Domain.Dashboard).
-const MAX_COLUMNS = 12;
-const MAX_ROWS = 24;
+// The server's own limits of a dashboard (Domain.Dashboard); its grid's are tilekinds.js's.
 const MAX_TILES = 48;
 const DAY_POINTS = 96;
 const GRAPH_POINTS = 120;
-const KINDS = [
-  { id: "value", words: "A value", help: "A number with its unit and its age, its day under it." },
-  { id: "gauge", words: "A gauge", help: "A number on a dial between two ends you choose." },
-  { id: "graph", words: "A graph", help: "A number's history over a span you choose." },
-  { id: "switch", words: "A switch", help: "A value you set: a relay on and off, a level." },
-  { id: "text", words: "A text", help: "A heading or a note of your own." },
-  { id: "clock", words: "The clock", help: "The time and the date." },
-];
-// The kinds that show a value of a controller (Domain.TileKind.ShowsValue).
-const SHOWS_VALUE = ["value", "gauge", "graph", "switch"];
-const GRAPH_SPANS = [
-  { hours: 1, words: "1 hour" },
-  { hours: 6, words: "6 hours" },
-  { hours: 24, words: "1 day" },
-  { hours: 24 * 7, words: "1 week" },
-  { hours: 24 * 30, words: "1 month" },
-];
 
 const query = new URLSearchParams(location.search);
 const id = query.get("id") || "";
@@ -171,22 +153,6 @@ function valueOf(t) {
   const meta = drv ? drv.values.find((v) => v.name === t.name) || null : null;
   const valueWords = meta ? meta.title : t.name;
   return { card: c, p, meta, label: t.title || `${c.thing.name} · ${defaultName(dev, drv, t, valueWords)}`, valueWords };
-}
-
-/**
- * A tile's name when the person gave none: its device, and the value too when
- * the device has several - "Pump", "Air temperature" (after its controller's name).
- */
-function defaultName(dev, drv, t, valueWords) {
-  const device = dev ? dev.title || dev.id : t.driver;
-  const several = drv ? drv.values.filter((v) => v.name !== "state").length > 1 : true;
-  if (!several) {
-    return device;
-  }
-
-  // "Temperature" goes small after the device; "CO2" keeps its capitals.
-  const value = /^[A-Z][a-z]/.test(valueWords) ? valueWords[0].toLowerCase() + valueWords.slice(1) : valueWords;
-  return `${device} ${value}`;
 }
 
 // -- the page --------------------------------------------------------------------------------
@@ -551,26 +517,6 @@ function focusPick(t) {
   }
 }
 
-function fits(tiles, cols, x, y, w, hh, skip) {
-  if (x < 0 || y < 0 || x + w > cols || y + hh > MAX_ROWS) {
-    return false;
-  }
-
-  return tiles.every((o) => skip.includes(o) || x + w <= o.x || o.x + o.w <= x || y + hh <= o.y || o.y + o.h <= y);
-}
-
-function freeSpot(tiles, cols, w, hh, skip = []) {
-  for (let y = 0; y + hh <= MAX_ROWS; y++) {
-    for (let x = 0; x + w <= cols; x++) {
-      if (fits(tiles, cols, x, y, w, hh, skip)) {
-        return { x, y };
-      }
-    }
-  }
-
-  return null;
-}
-
 /** One cell over; a tile of the same size there changes places with it. by: the tools' button that moved it, when one did. */
 function move(t, dx, dy, by = null) {
   const x = t.x + dx;
@@ -668,20 +614,8 @@ function tileDialog(tile, at) {
 
   const kindNow = () => kindSel.value;
   const shows = () => SHOWS_VALUE.includes(kindNow());
-  const suits = (p) => {
-    switch (kindNow()) {
-      case "gauge":
-        return p.type === "int" || p.type === "float";
-      case "graph":
-        return p.type !== "text";
-      case "switch":
-        return p.access === "write";
-      default:
-        return true;
-    }
-  };
   // A value a tile can show: a device's own (not the controller's sys, not a device's state) of a kind that suits it.
-  const offered = (p) => p.driver !== "sys" && p.name !== "state" && suits(p);
+  const offered = (p) => offeredFor(kindNow(), p);
   const things = [...cards.values()].sort((a, b) => a.thing.name.localeCompare(b.thing.name, fmt.LOCALE));
   // The names of a controller's devices and values are in its wiring: read once it is chosen.
   const withWiring = async (thing) => {

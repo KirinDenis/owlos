@@ -15,8 +15,8 @@ namespace Owlos.Server.Endpoints;
 /// The firmware the server builds for a person's controller (docs/ARCHITECTURE.md 11.4): POST
 /// /api/things/{id}/builds starts a build and GET lists them; GET /api/builds/{id} says how one stands,
 /// /log what it says, as server-sent events while it runs, and once it is done /manifest.json and the
-/// parts it names, which the panel writes to the controller over USB. A person's own session; another
-/// person's build is "not found".
+/// parts it names, which the panel writes to the controller over USB - or POST /send sends it over the air
+/// (docs/PROTOCOL.md 12). A person's own session; another person's build is "not found".
 /// </summary>
 public static class FirmwareEndpoints
 {
@@ -43,6 +43,7 @@ public static class FirmwareEndpoints
         api.MapGet("/things/{id:guid}/builds", List);
         api.MapGet("/builds/{id:guid}", Get);
         api.MapGet("/builds/{id:guid}/log", Log);
+        api.MapPost("/builds/{id:guid}/send", Send);
         api.MapGet("/builds/{id:guid}/{file}", File);
     }
 
@@ -62,6 +63,12 @@ public static class FirmwareEndpoints
     private static async Task<IResult> Get(Guid id, GetBuild get, EndpointHelpers api, HttpContext ctx)
     {
         return api.Json(ctx, await get.Handle(EndpointHelpers.Me(ctx), id));
+    }
+
+    /// <summary>POST /api/builds/{id}/send: my finished build over the air to its controller, once its session can take it.</summary>
+    private static async Task<IResult> Send(Guid id, SendFirmware send, EndpointHelpers api, HttpContext ctx)
+    {
+        return api.Json(ctx, await send.Handle(EndpointHelpers.Me(ctx), id));
     }
 
     /// <summary>GET /api/builds/{id}/{file}: manifest.json or a part of my finished build.</summary>

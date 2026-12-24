@@ -40,8 +40,11 @@ public sealed class EmailKeys
     /// secrets): HKDF from the same pepper, so there is still one thing to
     /// back up, and no key of one job opens another.
     /// </summary>
-    public byte[] Derive(string purpose) =>
-        HKDF.DeriveKey(HashAlgorithmName.SHA256, _pepper, 32, info: Encoding.UTF8.GetBytes("owlos " + purpose));
+    public byte[] Derive(string purpose) => Derive(purpose, 32);
+
+    /// <summary>As Derive, this many bytes: the firmware key is made from 48 (FirmwareSigner).</summary>
+    public byte[] Derive(string purpose, int length) =>
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, _pepper, length, info: Encoding.UTF8.GetBytes("owlos " + purpose));
 
     /// <summary>The key of whatever a person typed, when it has the shape of an address.</summary>
     public bool TryOf(string? raw, out byte[] key)

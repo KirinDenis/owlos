@@ -24,8 +24,11 @@ namespace Owlos.Infrastructure;
 /// </summary>
 public sealed partial class FirmwareBuilder : IFirmwareBuilder
 {
-    /// <summary>A build's log stops here.</summary>
+    /// <summary>A build's log stops here: the line that reaches it goes in, then a line that says the log is cut.</summary>
     public const int MaxLog = 4 * 1024 * 1024;
+
+    /// <summary>A line of a build's log is cut here: a compiler's longest are a few hundred signs.</summary>
+    public const int MaxLine = 2000;
 
     // What a build's script may see of the server's environment: the system's own names. The server's
     // settings come as Section__Key variables on a server - its database, its pepper - and stay out.
@@ -39,6 +42,7 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
     ];
 
     private readonly FirmwareOptions _o;
+    private readonly string _src;
     private readonly Catalog _catalog;
     private readonly ILogger<FirmwareBuilder> _log;
     private readonly FirmwareSources _sources = new FirmwareSources();
@@ -51,13 +55,17 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
     public FirmwareBuilder(IOptions<FirmwareOptions> options, IOptions<DataOptions> data, Catalog catalog, ILogger<FirmwareBuilder> log)
     {
         _o = options.Value;
+        _src = _o.Sources.Length > 0 ? Path.GetFullPath(_o.Sources) : "";
         _catalog = catalog;
         _log = log;
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _idf = _o.Idf.Length > 0 ? _o.Idf : Path.Combine(home, "esp", "v5.5", "esp-idf");
         _tools = _o.IdfTools.Length > 0 ? _o.IdfTools : Path.Combine(home, ".espressif");
         _work = _o.Work.Length > 0 ? _o.Work : Path.Combine(data.Value.Dir, "firmware");
-        _scrub = new LogScrub([(_o.Sources, "<firmware>"), (_idf, "<esp-idf>"), (_tools, "<idf-tools>"), (_work, "<work>"), (home, "<home>")]);
+        // idf.py names the files of its build folder from the sources' folder: ..\data\firmware\esp32\build\owlos.bin
+        string workFromSources = _src.Length > 0 ? Path.GetRelativePath(_src, _work) : "";
+        _scrub = new LogScrub([(_src, "<firmware>"), (_idf, "<esp-idf>"), (_tools, "<idf-tools>"), (_work, "<work>"), (workFromSources, "<work>"),
+                               (home, "<home>")]);
     }
 
     /// <summary>The script this computer builds with.</summary>
@@ -65,12 +73,12 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
 
     public string? Unable()
     {
-        if (_o.Sources.Length == 0)
+        if (_src.Length == 0)
         {
             return "This server builds no firmware: its settings name no firmware sources (Firmware:Sources).";
         }
 
-        if (!File.Exists(Path.Combine(_o.Sources, Script)) || FirmwareSources.OwlosVersion(_o.Sources) is null)
+        if (!File.Exists(Path.Combine(_src, Script)) || FirmwareSources.OwlosVersion(_src) is null)
         {
             return $"This server builds no firmware: its firmware sources have no {Script} or no OWLOS version.";
         }
@@ -86,8 +94,8 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
 
     public FirmwareInputs Take(string chip, string screens)
     {
-        string key = FirmwareSources.Key(_sources.Digest(_o.Sources), chip, FirmwareSources.IdfVersion(_idf) ?? "", screens);
-        string version = $"{FirmwareSources.OwlosVersion(_o.Sources)}+{FirmwareBuild.IdOf(key)}";
+        string key = FirmwareSources.Key(_sources.Digest(_src), chip, FirmwareSources.IdfVersion(_idf) ?? "", screens);
+        string version = $"{FirmwareSources.OwlosVersion(_src)}+{FirmwareBuild.IdOf(key)}";
         string inputs = Path.Combine(_work, "inputs");
         Directory.CreateDirectory(inputs);
         WriteIfOther(Path.Combine(inputs, key + ".h"), screens);
@@ -103,7 +111,7 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
         }
 
         string dir = Path.Combine(_work, "builds", key);
-        string app = Path.Combine(dir, "owlos.bin");
+        string app = Path.Combine(dir, FirmwareBuild.AppFile);
         return File.Exists(Path.Combine(dir, "manifest.json")) && File.Exists(app) ? new FileInfo(app).Length : null;
     }
 
@@ -117,6 +125,8 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
         string path = Path.Combine(_work, "builds", key, name);
         return File.Exists(path) ? path : null;
     }
+
+    public async Task<byte[]?> Read(string key, string name) => FileOf(key, name) is string path ? await File.ReadAllBytesAsync(path) : null;
 
     public async Task<BuildOutcome> Build(FirmwareBuild build, CancellationToken stop)
     {
@@ -198,7 +208,7 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
         }
 
         Directory.Move(part, done);
-        long size = new FileInfo(Path.Combine(done, "owlos.bin")).Length;
+        long size = new FileInfo(Path.Combine(done, FirmwareBuild.AppFile)).Length;
         Say(build.Id, $"Built in {took.Elapsed.ToString("m\\:ss", CultureInfo.InvariantCulture)}: firmware {build.Version}, " +
                       $"{size.ToString("N0", CultureInfo.InvariantCulture)} bytes, {packed.Parts} parts to write.");
         return BuildOutcome.Built(size);
@@ -207,10 +217,10 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
     /// <summary>The script's exit code; null when it took too long and was stopped. The server stopping throws.</summary>
     private async Task<int?> RunScript(FirmwareBuild build, string chip, string inDir, string buildDir, CancellationToken stop)
     {
-        string script = Path.Combine(_o.Sources, Script);
+        string script = Path.Combine(_src, Script);
         ProcessStartInfo p = OperatingSystem.IsWindows()
             ? new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe") { Arguments = $"/d /s /c \"\"{script}\" {chip}\"" }
-            : new ProcessStartInfo("/bin/sh") { ArgumentList = { script, chip } };
+            : new ProcessStartInfo("bash") { ArgumentList = { script, chip } };
         p.UseShellExecute = false;
         p.CreateNoWindow = true;
         p.RedirectStandardInput = true;
@@ -218,7 +228,7 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
         p.RedirectStandardError = true;
         p.StandardOutputEncoding = Encoding.UTF8;
         p.StandardErrorEncoding = Encoding.UTF8;
-        p.WorkingDirectory = _o.Sources;
+        p.WorkingDirectory = _src;
         Dictionary<string, string> passed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (string name in Passed)
         {
@@ -278,7 +288,9 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
 
     private void Heard(Guid id, string? line)
     {
-        if (line is not null)
+        // Python on Windows writes "\r\r\n" after a line that ends in "\r\n", which reads as that line and an
+        // empty one: a build's empty lines say nothing, so none are kept
+        if (!string.IsNullOrWhiteSpace(line))
         {
             Say(id, line);
         }
@@ -293,6 +305,12 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
     public void Say(Guid buildId, string line)
     {
         string text = _scrub.Line(Controls().Replace(line.TrimEnd('\r'), ""));
+        if (text.Length > MaxLine)
+        {
+            int keep = char.IsHighSurrogate(text[MaxLine - 1]) ? MaxLine - 1 : MaxLine;
+            text = text[..keep] + " (the rest of the line is cut)";
+        }
+
         lock (_logLock)
         {
             string dir = Path.Combine(_work, "logs");
@@ -301,13 +319,16 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
             long size = File.Exists(file) ? new FileInfo(file).Length : 0;
             if (size >= MaxLog)
             {
+                // cut already
                 return;
             }
 
-            byte[] bytes = Encoding.UTF8.GetBytes(text + "\n");
-            if (size + bytes.Length > MaxLog - 100)
+            string add = text + "\n";
+            byte[] bytes = Encoding.UTF8.GetBytes(add);
+            if (size + bytes.Length >= MaxLog)
             {
-                bytes = Encoding.UTF8.GetBytes("(the rest of the log is cut: it is too long)\n");
+                // the line that reaches the end goes in, and the log says it ends: past MaxLog, nothing more is written
+                bytes = Encoding.UTF8.GetBytes(add + "(the rest of the log is cut: it is too long)\n");
             }
 
             using FileStream s = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
@@ -361,16 +382,20 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
 
     private string LogFile(Guid id) => Path.Combine(_work, "logs", id.ToString("n", CultureInfo.InvariantCulture) + ".txt");
 
-    /// <summary>The sources' commit, and whether what a build reads differs from it; ("", false) when they are not in git.</summary>
+    /// <summary>
+    /// The sources' commit, and whether what a build reads differs from it; ("", false) when they are not in
+    /// git - a folder git ignores too, inside a repository of something else.
+    /// </summary>
     private (string Commit, bool Dirty) Git()
     {
-        string? head = Run("git", ["-C", _o.Sources, "rev-parse", "HEAD"]);
-        if (head is null || !CommitWord().IsMatch(head))
+        string? head = Run("git", ["-C", _src, "rev-parse", "HEAD"]);
+        string? tracked = Run("git", ["-C", _src, "ls-files", "--", "CMakeLists.txt"]);
+        if (head is null || !CommitWord().IsMatch(head) || tracked != "CMakeLists.txt")
         {
             return ("", false);
         }
 
-        List<string> args = ["-C", _o.Sources, "status", "--porcelain", "--", .. FirmwareSources.Top, "sdkconfig.defaults*", .. FirmwareSources.Folders];
+        List<string> args = ["-C", _src, "status", "--porcelain", "--", .. FirmwareSources.Top, "sdkconfig.defaults*", .. FirmwareSources.Folders];
         string? status = Run("git", args);
         return (head, status is null || status.Length > 0);
     }

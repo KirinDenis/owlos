@@ -23,6 +23,11 @@ page reads that answer again only when the display's `twin` changes: the
 version of these bytes. The controller's own values come as they change,
 with the live events (`value`). So state travels, never pixels.
 
+The panel's screen editor (`screen.html`, ../../docs/ARCHITECTURE.md 11.4)
+draws a screen before it is saved. Its bytes come the same way, from
+`POST /api/things/{id}/screens/{device}/draft`: the screen of a dashboard
+not yet saved, and the rest as `twin` gives it.
+
 ## The calls
 
 `twin.h`:
@@ -37,11 +42,22 @@ twin_value("climate", "temperature", "21.5", at_ms);   /* one of its own, as a l
 if (twin_due(utc_ms, online)) {        /* the picture now differs from the one drawn last */
     const uint8_t *rgba = twin_draw(); /* twin_width() x twin_height(), R G B A from the top row down */
 }
+
+int n = twin_cells(out, most);         /* where the cells stand on the picture: 0 when none, or out too small */
 ```
+
+`twin_cells` is for the screen editor, which lays its marks on the picture.
+It writes the grid's columns, its rows and the count of tiles; then each cell,
+row by row, as `x0 y0 x1 y1` in whole pixels (`x1`, `y1` past its last);
+then each tile, in the screen's order, as its cell `x y`, its `w h` in cells
+and its box. A box is the one the screen draws the tile in
+(`owl_screen_cell`): the controller draws nothing in a box under 12 pixels
+either way, and the editor says so.
 
 The page's side is `server/web/js/twin.js`. It loads the module, hands it the
 bytes, asks each second whether the picture changed, and puts each new
-picture on a canvas.
+picture on a canvas; `cells()` gives `twin_cells` as `{columns, rows, cells,
+tiles}`.
 
 The card of a display that its controller draws shows the canvas once the
 twin has drawn. Until then it shows the server's PNG, and it keeps the PNG
@@ -85,10 +101,12 @@ Content-Security-Policy lets this site's WebAssembly be compiled
   draws a screen from the bytes the server's own tests use, then draws the
   same screen the controller's way (`owl_built`, as `main/built.c` does). The
   two pictures are the same pixel for pixel, in colour (320x240) and in one
-  colour (128x64).
+  colour (128x64). It checks too that `twin_cells` puts each tile where the
+  controller draws it.
 - The server's rig reads a screen's twin from the whole server: the screen's
   bytes are those of `built.bin`, and the rest is there
-  (../../server/README.md 8).
+  (../../server/README.md 8). A draft of the same screen gives the same
+  bytes, and says which layout its firmware holds.
 - In the browser: the demo's Bedroom display, drawn by its twin, follows its
   values and its clock. Without the module, its card shows the server's
   picture.

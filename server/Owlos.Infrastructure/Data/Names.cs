@@ -52,6 +52,19 @@ internal static class Names
 
     public static string Of(BuildState s) => FirmwareQueue.StateWord(s);
 
+    public static string Of(UpdateState s) => UpdateView.StateWord(s);
+
+    public static UpdateState ToUpdateState(string s) => s switch
+    {
+        "sending" => UpdateState.Sending,
+        "written" => UpdateState.Written,
+        "running" => UpdateState.Running,
+        "went_back" => UpdateState.WentBack,
+        "refused" => UpdateState.Refused,
+        "failed" => UpdateState.Failed,
+        _ => UpdateState.Waiting,
+    };
+
     public static BuildState ToBuildState(string s) => s switch
     {
         "running" => BuildState.Running,

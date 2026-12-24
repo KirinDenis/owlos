@@ -36,3 +36,10 @@ int twin_round(void);
  * one-colour display each white or black, as the panel lights it; NULL when there is none. It stays until
  * the next twin_draw */
 const uint8_t *twin_draw(void);
+
+/* Where the grid's cells and the screen's tiles stand on the picture twin_due made, for the panel's screen
+ * editor: the grid's columns, its rows and the count of tiles; then each cell, row by row, as x0 y0 x1 y1 in
+ * whole pixels (x1, y1 past its last); then each tile, in the screen's order, as its cell x, y, its w by h
+ * cells and its x0 y0 x1 y1, as the screen draws it. The count of numbers written into out, which holds
+ * most; 0 when there is no picture or they do not fit */
+int twin_cells(int16_t *out, int most);

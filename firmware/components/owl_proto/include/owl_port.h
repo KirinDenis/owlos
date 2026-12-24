@@ -1,5 +1,6 @@
 // What the protocol needs from the machine it runs on: AES-128-GCM,
-// HMAC-SHA256 and random bytes. The firmware gives them with mbedTLS and the
+// HMAC-SHA256, random bytes, and for a firmware over the air SHA-256 and an
+// ECDSA P-256 check (docs/PROTOCOL.md 12). The firmware gives them with mbedTLS and the
 // chip's random number generator (firmware/main/port_esp.c), the PC board
 // with Windows' own (firmware/pc/port_win.c). Nothing else in owl_proto
 // touches the machine.
@@ -26,3 +27,17 @@ void owl_port_hmac(const uint8_t *key, size_t key_len, const uint8_t *a, size_t 
 
 /** Random bytes good for keys and nonces. */
 void owl_port_random(uint8_t *out, size_t len);
+
+/** SHA-256 of bytes in one piece. */
+void owl_port_sha256(const uint8_t *data, size_t len, uint8_t out[32]);
+
+/** SHA-256 of bytes that come in parts - begin, add each part, end: one such at a time. */
+void owl_port_sha256_begin(void);
+void owl_port_sha256_add(const uint8_t *data, size_t len);
+void owl_port_sha256_end(uint8_t out[32]);
+
+/**
+ * Whether signature - r then s, 32 bytes each - is an ECDSA P-256 signature
+ * of digest (a SHA-256) under key, a public key as 0x04, X, Y.
+ */
+bool owl_port_verify(const uint8_t key[65], const uint8_t digest[32], const uint8_t signature[64]);

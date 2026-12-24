@@ -1752,3 +1752,290 @@
   background: var(--bs-tertiary-bg);
   border-radius: var(--bs-border-radius);
 }
+
+/* -- a screen's editor (screen.html): the screen laid out on its own glass ------------------- */
+
+/* the glass 0.618 of the width and the chosen tile 0.382 beside it, the firmware under the glass;
+   on a narrow screen one column: the glass, the tile, the firmware */
+.owl-editor {
+  display: grid;
+  grid-template-areas: "glass" "side" "firmware";
+  gap: var(--owl-s4);
+  margin-top: var(--owl-s4);
+}
+
+.owl-editor-screen {
+  grid-area: glass;
+  min-width: 0;
+}
+
+.owl-editor-side {
+  grid-area: side;
+  min-width: 0;
+}
+
+.owl-editor-firmware {
+  grid-area: firmware;
+  min-width: 0;
+}
+
+@media (min-width: 992px) {
+  .owl-editor {
+    grid-template-columns: minmax(0, 1.618fr) minmax(17rem, 1fr);
+    grid-template-areas: "glass side" "firmware side";
+    align-items: start;
+  }
+
+  .owl-editor-side {
+    position: sticky;
+    top: var(--owl-s3);
+  }
+}
+
+.owl-editor-notes > * {
+  margin-top: var(--owl-s3);
+}
+
+/* the glass: the display's picture in the middle, the row to come under it */
+.owl-editor-glass {
+  flex-direction: column;
+  gap: var(--owl-s3);
+  padding: var(--owl-s4);
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--bs-border-radius-lg);
+}
+
+.owl-editor-face {
+  position: relative;
+  flex: none;
+}
+
+.owl-editor-face > .owl-glass-picture {
+  max-width: none;
+}
+
+.owl-editor-marks {
+  position: absolute;
+  inset: 0;
+}
+
+.owl-editor-caption {
+  margin: 0;
+  font-size: var(--owl-t-1);
+  color: rgba(223, 230, 238, 0.62);
+  text-align: center;
+}
+
+.owl-editor-none {
+  max-width: 34rem;
+  color: #dfe6ee;
+}
+
+/* a tile on the glass: nothing over the picture until the pointer or the focus is on it, for
+   the picture is the screen itself; the marks are the panel's own white, not one of the screen's inks */
+.owl-mark {
+  position: absolute;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #f2f7fb;
+  touch-action: none;
+}
+
+.owl-mark.is-tile {
+  cursor: grab;
+  border-radius: 3px;
+}
+
+.owl-editor-face.is-dragging,
+.owl-editor-face.is-dragging .owl-mark {
+  cursor: grabbing;
+}
+
+.owl-mark.is-tile:hover,
+.owl-mark.is-tile:focus-visible {
+  outline: 1px solid rgba(242, 247, 251, 0.6);
+  outline-offset: 2px;
+}
+
+.owl-mark.is-tile:focus-visible {
+  outline-width: 2px;
+}
+
+/* the chosen tile: its four corners lit just outside its plate, a dark rim round them for a white screen */
+.owl-mark.is-chosen {
+  background: rgba(242, 247, 251, 0.07);
+}
+
+.owl-mark.is-chosen::before,
+.owl-mark.is-wrong::before {
+  --owl-corner: #f2f7fb;
+  --owl-arm: 0.618rem;
+  content: "";
+  position: absolute;
+  inset: -5px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--owl-corner), var(--owl-corner)) left top / var(--owl-arm) 2px no-repeat,
+    linear-gradient(var(--owl-corner), var(--owl-corner)) left top / 2px var(--owl-arm) no-repeat,
+    linear-gradient(var(--owl-corner), var(--owl-corner)) right top / var(--owl-arm) 2px no-repeat,
+    linear-gradient(var(--owl-corner), var(--owl-corner)) right top / 2px var(--owl-arm) no-repeat,
+    linear-gradient(var(--owl-corner), var(--owl-corner)) left bottom / var(--owl-arm) 2px no-repeat,
+    linear-gradient(var(--owl-corner), var(--owl-corner)) left bottom / 2px var(--owl-arm) no-repeat,
+    linear-gradient(var(--owl-corner), var(--owl-corner)) right bottom / var(--owl-arm) 2px no-repeat,
+    linear-gradient(var(--owl-corner), var(--owl-corner)) right bottom / 2px var(--owl-arm) no-repeat;
+  filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 2px rgba(0, 0, 0, 0.8));
+}
+
+/* the tile the server's words are about */
+.owl-mark.is-wrong::before {
+  --owl-corner: #ff6b78;
+}
+
+/* a free cell: a faint dashed ring and a plus, bright under the pointer or the focus */
+.owl-mark.is-free {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed rgba(242, 247, 251, 0.3);
+  border-radius: 3px;
+  color: rgba(242, 247, 251, 0.5);
+  cursor: copy;
+  container-type: size;
+}
+
+.owl-mark.is-free > span {
+  font-size: clamp(8px, 46cqmin, 1.618rem);
+  line-height: 1;
+}
+
+.owl-mark.is-free:hover,
+.owl-mark.is-free:focus-visible {
+  border-color: rgba(242, 247, 251, 0.85);
+  color: #f2f7fb;
+  background: rgba(242, 247, 251, 0.07);
+  outline: none;
+}
+
+.owl-mark.is-free:focus-visible {
+  border-style: solid;
+  border-width: 2px;
+}
+
+/* the chosen tile's corner that sizes it by the pointer */
+.owl-mark-size {
+  position: absolute;
+  width: 0.786rem;
+  height: 0.786rem;
+  margin: -0.393rem 0 0 -0.393rem;
+  background: #f2f7fb;
+  border: 2px solid #050607;
+  border-radius: 2px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+/* where a dragged tile goes: a ring on its cells, dashed and red where there is no room */
+.owl-mark-ghost {
+  position: absolute;
+  border: 2px solid rgba(242, 247, 251, 0.9);
+  border-radius: 3px;
+  background: rgba(242, 247, 251, 0.1);
+  pointer-events: none;
+}
+
+.owl-mark-ghost.is-no {
+  border-style: dashed;
+  border-color: rgba(255, 107, 120, 0.95);
+  background: rgba(255, 107, 120, 0.1);
+}
+
+.owl-mark-tag {
+  position: absolute;
+  left: -2px;
+  bottom: calc(100% + 4px);
+  padding: 1px var(--owl-s1);
+  font: 600 var(--owl-t-1) / 1.3 var(--bs-font-monospace);
+  white-space: nowrap;
+  color: #050607;
+  background: #f2f7fb;
+  border-radius: 2px;
+}
+
+.owl-mark-ghost.is-no > .owl-mark-tag {
+  background: #ff6b78;
+}
+
+/* a tile in a new row, under the picture */
+.owl-editor-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--owl-s1);
+  max-width: 100%;
+  min-height: 2.618rem;
+  padding: 0 var(--owl-s3);
+  font-size: var(--owl-t-1);
+  color: rgba(242, 247, 251, 0.7);
+  background: transparent;
+  border: 1px dashed rgba(242, 247, 251, 0.3);
+  border-radius: var(--bs-border-radius);
+}
+
+.owl-editor-row > svg {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.owl-editor-row:hover,
+.owl-editor-row:focus-visible,
+.owl-editor-row.is-target {
+  color: #f2f7fb;
+  background: rgba(242, 247, 251, 0.07);
+  border-color: rgba(242, 247, 251, 0.85);
+  outline: none;
+}
+
+.owl-editor-row.is-target {
+  border-style: solid;
+  border-width: 2px;
+}
+
+.owl-editor-row[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.owl-editor-built {
+  margin: var(--owl-s3) 0 0;
+}
+
+/* the chosen tile's form */
+.owl-editor-form {
+  display: grid;
+  gap: var(--owl-s3);
+}
+
+.owl-editor-form legend {
+  margin-bottom: var(--owl-s1);
+}
+
+.owl-editor-fields {
+  display: grid;
+  gap: var(--owl-s3);
+}
+
+.owl-editor-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--owl-s2) var(--owl-s3);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .owl-mark,
+  .owl-mark-size {
+    transition: left 0.12s ease-out, top 0.12s ease-out, width 0.12s ease-out, height 0.12s ease-out;
+  }
+}

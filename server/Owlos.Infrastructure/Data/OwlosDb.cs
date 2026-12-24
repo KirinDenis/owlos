@@ -35,6 +35,7 @@ public sealed class OwlosDb : DbContext
     public DbSet<Dashboard> Dashboards => Set<Dashboard>();
     public DbSet<Screen> Screens => Set<Screen>();
     public DbSet<FirmwareBuild> FirmwareBuilds => Set<FirmwareBuild>();
+    public DbSet<FirmwareUpdate> FirmwareUpdates => Set<FirmwareUpdate>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
@@ -53,6 +54,7 @@ public sealed class OwlosDb : DbContext
         MapDashboards(model.Entity<Dashboard>());
         MapScreens(model.Entity<Screen>());
         MapFirmwareBuilds(model.Entity<FirmwareBuild>());
+        MapFirmwareUpdates(model.Entity<FirmwareUpdate>());
     }
 
     /// <summary>A person. No e-mail address: only its key (README.md 2). A deleted account has no key.</summary>
@@ -203,6 +205,8 @@ public sealed class OwlosDb : DbContext
         e.Property(t => t.Firmware).HasColumnName("firmware");
         e.Property(t => t.Chip).HasColumnName("chip").HasDefaultValue("");
         e.Property(t => t.Mac).HasColumnName("mac").HasDefaultValue("");
+        // whose firmware it takes over the air (docs/PROTOCOL.md 12): 22 characters of base64url, "" for none
+        e.Property(t => t.Signer).HasColumnName("signer").HasMaxLength(Thing.SignerLength).HasDefaultValue("");
         e.Property(t => t.HelloBoot).HasColumnName("hello_boot").HasDefaultValue(0L);
         e.Property(t => t.HelloCount).HasColumnName("hello_count").HasDefaultValue(0L);
         e.Property(t => t.LastReset).HasColumnName("last_reset").HasDefaultValue("");
@@ -353,5 +357,30 @@ public sealed class OwlosDb : DbContext
         e.HasOne<User>().WithMany().HasForeignKey(b => b.OwnerId).OnDelete(DeleteBehavior.Cascade);
         e.HasIndex(b => new { b.ThingId, b.Created }).HasDatabaseName("firmware_builds_thing");
         e.HasIndex(b => new { b.OwnerId, b.Created }).HasDatabaseName("firmware_builds_owner");
+    }
+
+    /// <summary>The firmware sent over the air, a row per update: kept while its account is, as the builds are.</summary>
+    private static void MapFirmwareUpdates(EntityTypeBuilder<FirmwareUpdate> e)
+    {
+        e.ToTable("firmware_updates", t => t.HasCheckConstraint("firmware_updates_state",
+            "state IN ('waiting', 'sending', 'written', 'running', 'went_back', 'refused', 'failed')"));
+        e.HasKey(u => u.Id);
+        e.Property(u => u.Id).HasColumnName("id").ValueGeneratedNever();
+        e.Property(u => u.OwnerId).HasColumnName("owner_id");
+        e.Property(u => u.ThingId).HasColumnName("thing_id");
+        e.Property(u => u.BuildId).HasColumnName("build_id");
+        e.Property(u => u.Version).HasColumnName("version").HasMaxLength(FirmwareBuild.MaxVersion);
+        // what the controller ran when it was sent ("from" is a word of SQL's)
+        e.Property(u => u.From).HasColumnName("from_version").HasMaxLength(FirmwareBuild.MaxVersion);
+        e.Property(u => u.State).HasColumnName("state").HasConversion(s => Names.Of(s), s => Names.ToUpdateState(s));
+        e.Property(u => u.Size).HasColumnName("size");
+        e.Property(u => u.Sent).HasColumnName("sent");
+        e.Property(u => u.Words).HasColumnName("words").HasMaxLength(FirmwareUpdate.MaxWords);
+        e.Property(u => u.Created).HasColumnName("created");
+        e.Property(u => u.Started).HasColumnName("started");
+        e.Property(u => u.Finished).HasColumnName("finished");
+        e.Ignore(u => u.Over);
+        e.HasOne<User>().WithMany().HasForeignKey(u => u.OwnerId).OnDelete(DeleteBehavior.Cascade);
+        e.HasIndex(u => new { u.ThingId, u.Created }).HasDatabaseName("firmware_updates_thing");
     }
 }

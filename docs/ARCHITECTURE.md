@@ -222,7 +222,23 @@ and Account at its foot. The pages:
   it), nothing flashes; `?kiosk=1` opens a dashboard so. On a phone the tiles
   stand in one column, in reading order.
 - **Displays** - what each display shows: a screen made for its size, with a
-  preview that is the very picture the server sends (section 8).
+  preview that is the very picture the server sends (section 8). **Edit the
+  screen** (**Lay a screen out** on a display that shows the clock) opens its
+  editor.
+- **A screen** (`screen.html`) - a display's screen editor (11.4). The glass
+  is the screen's twin: the controller's own C draws the screen as it is laid
+  out, at whole pixels and as many times its size as there is room for. A tile
+  is chosen there, and moved or sized by the pointer or the keys (the arrows
+  move it, with Shift they size it, Delete takes it away); a free cell, marked
+  +, adds one. The side holds the chosen tile's form - what it shows, which
+  value, its title, its ends or its span - and the glass follows it as it is
+  typed. A screen is a dashboard, kept by **Save**; a display that showed the
+  clock gets a dashboard of its own. Under the glass: what the server found
+  wrong (a tile whose value is gone is drawn as the display draws it, and
+  **Save** waits until it is chosen again), a tile too small on the display to
+  show anything (under 12 pixels either way), whether the controller's firmware holds this layout, and the
+  firmware's card, whose **Build** waits while there are changes not saved. A
+  display lays out 24 tiles at most.
 - **Account** - name, password, sessions, mail links.
 
 **Set it up over USB** - offered right after a controller is added, and on
@@ -339,6 +355,11 @@ displays there.
   Setting a board up over USB makes it a new key first, so a setup line
   given out before stops working. The WiFi's password goes from the page to
   the board only; neither it nor the controller's secret is ever said back.
+- A firmware over the air is taken only when the server's firmware key signed
+  it (docs/PROTOCOL.md 12): ECDSA P-256 from the pepper, held in the server's
+  memory only, never seen by a build. Whose key a board takes - its signer -
+  reaches it over the USB cable only, and nothing from the network changes it:
+  a setup line given out opens a session, but sends no firmware.
 
 ## 10. Where things are
 
@@ -471,6 +492,44 @@ and the panel writes it over USB (section 7) or over the air.
   server fills and whose Actions build is a later, second way, never the only
   one.
 
+**Built so far.** **Build** on a controller's page (`POST
+/api/things/{id}/builds`) makes the OWLOS firmware for its chip with its
+displays' screens built in (11.2). The server builds it itself, from the
+repository's own firmware folder (`Firmware:Sources`) with its own
+`firmware/BUILD.BAT` (`build.sh` off Windows) and ESP-IDF 5.5. The key is a
+SHA-256 of what the build reads: the sources' files, the chip, the ESP-IDF
+version and the screens. A key built before gives its firmware at once and
+costs nothing; each chip keeps its build folder, so a change compiles only
+what changed. The firmware says which build it is, in its HELLO and over USB:
+`0.1.0+3fa2c1d09e8b`, the first signs of its key (`firmware/main/build_id.h`).
+The build's record keeps the sources' commit, and whether they had changes not
+committed. One build runs at a time, the others wait; a person has one on its
+way and `Firmware:PerDay` in 24 hours, and every build belongs to an account
+(11.5). The script sees the system's environment only, never the server's
+settings. Its log, which the page follows as it is made (`GET
+/api/builds/{id}/log`, server-sent events), names none of the server's
+folders. A finished build goes to the board over USB from the panel - only the
+firmware, and the board keeps its WiFi and its setup line - or over the air
+(`POST /api/builds/{id}/send`, docs/PROTOCOL.md 12) to a board that was given
+the server's signer over USB once. It goes in the controller's own session,
+signed as it goes; the controller writes it into its other app slot as it
+comes, checks the signature, restarts into it on trial, and keeps it once it
+reaches the server - or, after 5 minutes or a restart on the way, goes back to
+the firmware it had (ESP-IDF's rollback). The panel follows it: waiting,
+sending with its bytes, written, then running or gone back.
+
+The screen editor (section 7) lays a display's screen out on its twin. Each
+change goes to the server as a draft (`POST
+/api/things/{id}/screens/{device}/draft`): the screen as its controller would
+draw it, the bytes of the twin's answer, with the rules of a saved dashboard
+kept; nothing is saved, drawn for the display or sent. The page draws it with
+the controller's C, which says too where its cells stand (`twin_cells`), so a
+tile's marks lie on its very pixels. The draft names its layout (11.2's key) and
+the one the controller's firmware holds: the same, and a change is a setting,
+sent once it is saved; another, and the server draws the screen as pictures
+until the controller is built again. **Build** takes the screen as saved. Not
+built yet: the closed box of 11.5, which only a person's own code would need.
+
 ### 11.5 What a build may hold
 
 For now only OWLOS's own components: the person picks and sets them and sends
@@ -524,8 +583,10 @@ these sources: connect a service, put its HUD on a screen, set it, build.
 ### 11.7 The order
 
 - **Now**: the OWLOS of sections 1 to 10, its firmware built by the server from
-  OWLOS's components (11.4), and a screen the controller draws itself, with its
-  twin in the browser (11.2, 11.3).
+  OWLOS's components with the screens laid out in the panel's screen editor
+  (11.4), and a screen the controller draws itself, with its twin in the
+  browser (11.2, 11.3); the firmware goes to the board over USB or over the
+  air, signed, with rollback (11.4).
 - **Laid in, not built**: web services as sources (11.6). The model has room
   for them from the start; the services come later.
 - **Later**: a GitHub fork as a second way to build; code by a model over an

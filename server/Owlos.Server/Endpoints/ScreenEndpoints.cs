@@ -9,7 +9,8 @@ namespace Owlos.Server.Endpoints;
 /// controllers shows - a dashboard of theirs, or the clock - at which time
 /// zone, how it stands, and the picture it is sent, as a PNG - or, for a
 /// firmware that draws the screen itself, the screen as a build holds it, and
-/// what the panel's twin draws it from. A person's own session; another
+/// what the panel's twin draws it from, also with a draft of its dashboard
+/// that the screen editor has not saved yet. A person's own session; another
 /// person's controller is "not found".
 /// </summary>
 public static class ScreenEndpoints
@@ -23,6 +24,7 @@ public static class ScreenEndpoints
         api.MapGet("/things/{id:guid}/screens/{device}/picture.png", Picture);
         api.MapGet("/things/{id:guid}/screens/{device}/built.bin", Built);
         api.MapGet("/things/{id:guid}/screens/{device}/twin", Twin);
+        api.MapPost("/things/{id:guid}/screens/{device}/draft", Draft);
         api.MapGet("/things/{id:guid}/screens/build.h", Header);
     }
 
@@ -63,6 +65,16 @@ public static class ScreenEndpoints
     private static async Task<IResult> Twin(Guid id, string device, GetScreenTwin get, EndpointHelpers api, HttpContext ctx)
     {
         return api.Json(ctx, await get.Handle(EndpointHelpers.Me(ctx), id, device));
+    }
+
+    /// <summary>
+    /// POST /api/things/{id}/screens/{device}/draft {name, columns, tiles}: the screen with a draft of its dashboard, as its controller would
+    /// draw it, for the panel's screen editor (docs/ARCHITECTURE.md 11.4). Nothing is kept.
+    /// </summary>
+    private static async Task<IResult> Draft(Guid id, string device, [FromBody] DashboardRequest body, DraftScreen draft, EndpointHelpers api,
+                                             HttpContext ctx)
+    {
+        return api.Json(ctx, await draft.Handle(EndpointHelpers.Me(ctx), id, device, body));
     }
 
     /// <summary>GET /api/things/{id}/screens/build.h: the C header of its displays' screens, for a firmware that draws them itself.</summary>

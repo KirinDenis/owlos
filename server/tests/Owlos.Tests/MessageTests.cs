@@ -17,6 +17,52 @@ public class MessageTests
     }
 
     [Fact]
+    public void Hello_says_whose_firmware_it_takes_over_the_air_after_its_screens_none_when_it_draws_none()
+    {
+        byte[] signer = Enumerable.Range(1, Hello.SignerBytes).Select(i => (byte)i).ToArray();
+        Hello plain = new Hello(41, 2, "esp32", "0.1.0", "", new byte[6], 1, 0, 0, 1400);
+        Hello signed = plain with { Signer = signer };
+        WireWriter w = new WireWriter();
+        signed.Write(w);
+        WireWriter p = new WireWriter();
+        plain.Write(p);
+        Assert.Equal(p.ToArray().Length + 1 + Hello.SignerBytes, w.ToArray().Length);   // a count of no screens, then the signer
+        Hello back = Again(signed.Write, Hello.Read);
+        Assert.Equal(signer, back.Signer);
+        Assert.Empty(back.Built);
+        Assert.Equal("AQIDBAUGBwgJCgsMDQ4PEA", back.SignerText);
+        Hello both = signed with { Screens = new[] { new BuiltScreen("lcd1", 0x8759b405) } };
+        Hello again = Again(both.Write, Hello.Read);
+        Assert.Equal("lcd1", Assert.Single(again.Built).Device);
+        Assert.Equal(signer, again.Signer);
+        // zeros: a firmware that takes none; and a HELLO from before signers has none
+        Assert.Equal("", Again((plain with { Signer = new byte[Hello.SignerBytes] }).Write, Hello.Read).SignerText);
+        Assert.Null(Again(plain.Write, Hello.Read).Signer);
+        Assert.Equal("", plain.SignerText);
+    }
+
+    [Fact]
+    public void A_firmwares_START_carries_its_key_and_its_signature_and_needs_both()
+    {
+        byte[] key = Enumerable.Range(0, StartMessage.KeyBytes).Select(i => (byte)(i + 4)).ToArray();
+        byte[] signature = Enumerable.Range(0, StartMessage.SignatureBytes).Select(i => (byte)(255 - i)).ToArray();
+        StartMessage start = new StartMessage(3, TransferKind.Firmware, 0, 912_384, 0x01020304, 1366, 668, key, signature);
+        StartMessage back = Again(start.Write, StartMessage.Read);
+        Assert.Equal(TransferKind.Firmware, back.Kind);
+        Assert.Equal(key, back.Key);
+        Assert.Equal(signature, back.Signature);
+        Assert.Equal(start with { Key = back.Key, Signature = back.Signature }, back);
+        Assert.Throws<ArgumentException>(() => (start with { Signature = null }).Write(new WireWriter()));
+        Assert.Throws<ArgumentException>(() => (start with { Key = key[..64] }).Write(new WireWriter()));
+        // a kind past the firmware's is none
+        WireWriter w = new WireWriter();
+        start.Write(w);
+        byte[] bytes = w.ToArray();
+        bytes[1] = 7;
+        Assert.Throws<ProtocolException>(() => StartMessage.Read(new WireReader(bytes)));
+    }
+
+    [Fact]
     public void Hello_and_welcome_go_and_come_back_whole()
     {
         Hello hello = new Hello(41, 2, "esp32s3", "0.1.0", "devkitc", new byte[] { 1, 2, 3, 4, 5, 6 }, 15, 0xDEADBEEF, 7, 1400);

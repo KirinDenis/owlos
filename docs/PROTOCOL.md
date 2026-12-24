@@ -118,7 +118,7 @@ Sealed with the hello key:
 u32     boot      the controller's boot counter (kept in its flash, +1 at each start)
 u32     hello     HELLOs sent since this boot: 1, 2, ...
 str8    chip      "esp32", "esp32s2", "esp32s3", "esp32c3", "esp32c6"
-str8    firmware  "0.1.0"
+str8    firmware  "0.1.0"; a firmware the server built: "0.1.0+3fa2c1d09e8b" (below)
 str8    board     a label of the board, may be empty
 u8[6]   mac       the WiFi station MAC
 u8      reset     why it last restarted: ESP-IDF's esp_reset_reason_t
@@ -128,9 +128,18 @@ u16     mtu       the largest packet it takes, at most 1400
 u8      screens   the screens its firmware was built with (section 8.1); each:
   str8  device      the display's id in the wiring
   u32   key         CRC32 of that screen's layout, as it was built in
+u8[16]  signer    the fingerprint of the key whose firmware it takes over the air
+                  (section 12); zeros: it takes none
 ```
 
-A HELLO may end after `mtu`: no screens built in.
+A HELLO may end after `mtu` (no screens built in, no firmware taken over
+the air) or after `screens` (none taken). A HELLO with a `signer` has
+`screens`, 0 when none are built in.
+
+`firmware` is OWLOS's version, and for a firmware the OWLOS server built
+(docs/ARCHITECTURE.md 11.4) a `+` and the first 12 signs of that build's
+key in hex: the server and the panel know from it which build a controller
+runs. 40 bytes at most.
 
 The server refuses a HELLO whose `(boot, hello)` is not greater than the last
 one it accepted from this controller (ERROR 4): a copied HELLO cannot end a
@@ -161,7 +170,7 @@ u32     acked    the seq of the packet acknowledged
 | REPORT | The open wishes, as SET's body (section 6); a count of 0 when there are none. |
 | START | `u8 status`: 0 send it, 1 I have it already, 2 too big for me, 3 busy. |
 | DATA | `u8 transfer`, `u16 next`: the chunk expected next; every one before it has come. |
-| DONE | `u8 result`: 0 kept, 1 CRC mismatch, 2 could not use it. |
+| DONE | `u8 result`: 0 kept, 1 CRC mismatch, 2 could not use it, 3 not signed by the key it takes (a firmware, section 12). |
 | any other | nothing |
 
 ### PING (64) - the controller is here
@@ -243,12 +252,14 @@ With RESTART, the controller restarts once it has sent the ACK.
 ```
 START:  u8 transfer   its number, 1..255, then 1 again
         u8 kind       1 wiring, 2 frame, 3 a screen's settings (section 8.1),
-                      4 a screen's values (8.2), 5 a screen's histories (8.3)
+                      4 a screen's values (8.2), 5 a screen's histories (8.3),
+                      6 a firmware (section 12)
         u8 device     for a frame or a screen's: the display's place in the wiring, as in PING; else 0
         u32 size      bytes in all
         u32 crc       CRC32 of all the bytes
         u16 chunk     bytes per DATA
         u16 chunks    how many DATA
+        ...           a firmware's: its key and its signature (section 12)
 
 DATA:   u8 transfer
         u16 index     0 .. chunks-1; LAST on the last one
@@ -527,25 +538,76 @@ reads. A line is up to 1023 bytes.
 |---|---|
 | `OWLOS HELLO` | `OWLOS READY owlos <version> <chip> <mac>` - once at power on too |
 | `OWLOS GET` | `OWLOS CFG {...}`, below |
-| `OWLOS SET {"ssid":"..","pass":"..","line":"owl1 .."}` | `OWLOS OK`, or `OWLOS ERR <why>` |
-| `OWLOS FORGET` | `OWLOS OK`; then it erases the WiFi, the setup line and the wiring, and restarts |
+| `OWLOS SET {"ssid":"..","pass":"..","line":"owl1 ..","signer":".."}` | `OWLOS OK`, or `OWLOS ERR <why>` |
+| `OWLOS FORGET` | `OWLOS OK`; then it erases the WiFi, the setup line, the signer and the wiring, and restarts |
 | `OWLOS RESTART` | `OWLOS OK`, then it restarts |
 
-- **READY**: `<chip>` is the catalog's id of the chip (`esp32`, `esp32s3`,
+- **READY**: `<version>` is the firmware's, as HELLO says it (`0.1.0`, or
+  `0.1.0+3fa2c1d09e8b` for a build of the server's, HELLO in section 5); `<chip>` is
+  the catalog's id of the chip (`esp32`, `esp32s3`,
   ...), `<mac>` its WiFi MAC as 12 hex digits, lower case. A board on the
   chip's own USB comes back as another port after a restart: the page finds
   it again by this MAC.
-- **SET** takes any of the three: the WiFi's name (up to 32 bytes) with its
+- **SET** takes any of these: the WiFi's name (up to 32 bytes) with its
   password (up to 64, none for an open network), the setup line (section
-  10), or both; each is kept in NVS and used at once. The JSON is checked
-  whole before anything is kept. The board wipes the line once read and never
-  says the password or the secret back.
+  10), the signer - the fingerprint of the server's firmware key (section 12),
+  22 characters of base64url; each is kept in NVS and used at once. The JSON
+  is checked whole before anything is kept. The board wipes the line once read
+  and never says the password or the secret back. The signer comes only this
+  way: over the cable, from the person's own hands.
 - **CFG** is one JSON object: `firmware` (`owlos`), `version`, `chip`,
   `mac`, `ssid`; `wifi` - `no_wifi`, `joining`, `connected`, `wrong_password`
   or `not_found`; `ip`; `setup` (a setup line is kept); `server` and `port`
   (the line's), `id` (the controller's id); `stage` - `off`, `hello`, `online`
   or `wait`; `error` (the server's last ERROR code, section 5, 0 for none);
-  `devices` (how many it runs).
+  `devices` (how many it runs); `signer` (the fingerprint it takes firmware
+  from, "" for none).
 - **ERR** says why in words for a person: the settings do not read, nothing
-  to set, the WiFi has no name, the setup line does not read, the board could
-  not keep it, a line too long, no such command.
+  to set, the WiFi has no name, the setup line does not read, the signer does
+  not read, the board could not keep it, a line too long, no such command.
+
+## 12. A firmware over the air
+
+A controller takes a new firmware from its server by a transfer of kind 6
+(docs/ARCHITECTURE.md 11.4): the app as a board's flash holds it (a build's
+`owlos.bin`), written into the app slot it does not run from. It takes only
+a firmware its server signed.
+
+- **The firmware key.** The server signs with an ECDSA key on P-256 of its
+  own (server/README.md 6). The key's **fingerprint** is the first 16 bytes of
+  the SHA-256 of its public key's 65 bytes (0x04, X, Y); as text, 22
+  characters of base64url.
+- **The signer.** The panel gives a board the fingerprint over the USB cable
+  (`OWLOS SET {"signer":".."}`, section 11), as it sets the board up and as
+  it writes a firmware. A board takes firmware over the air signed by the key
+  of that fingerprint and by no other; nothing that comes over the network
+  changes it. A setup line opens a session - and one given out opens it for
+  anyone who has it - but it signs no firmware: the key never leaves the
+  server.
+- **HELLO** says the signer (section 5); zeros when it takes no firmware - it
+  was given no signer, or its flash has no second slot. The server sends a
+  firmware only to a controller whose signer is its own key's.
+- **START** of kind 6 carries, after `chunks`:
+
+  ```
+  u8[65]  key        the server's firmware key: 0x04, X, Y
+  u8[64]  signature  ECDSA P-256 with SHA-256 over all the transfer's bytes: r, then s
+  ```
+
+  The controller answers 2 when it takes no firmware, when the key's
+  fingerprint is not its signer, or when the firmware is bigger than its slot;
+  3 when it is busy.
+- **DATA** is written to the slot as it comes, and hashed on the way; nothing
+  is held in memory.
+- **DONE**: 0 when the bytes are whole (the CRC), the signature holds for them
+  under that key, and the chip's loader takes them as an app for this chip:
+  the slot is set to start next, and the controller restarts into it once the
+  ACK is sent. 1 a CRC mismatch; 2 not an app it can run; 3 the signature does
+  not hold. With anything but 0 the slot it runs from stays the one that starts.
+- **On trial.** A new firmware runs on trial until it opens a session with its
+  server - a WELCOME - and then it stays. If 5 minutes pass first, or it
+  restarts before (it crashed, the power went), the controller goes back to the
+  firmware it came from (ESP-IDF's rollback) and says HELLO with that one.
+- **The outcome**: the controller's next HELLO says which firmware it runs,
+  and the first packet of that session that a controller sends after its
+  WELCOME shows that a new one stays.

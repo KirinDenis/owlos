@@ -79,7 +79,7 @@ public sealed class BoardHello
         }
 
         string reset = ResetReason.Of(h.Reset);
-        t.Introduced(Label(h.Chip), Label(h.Firmware), Label(h.Board), Mac(h.Mac), reset, now);
+        t.Introduced(Label(h.Chip), Label(h.Firmware), Label(h.Board), Mac(h.Mac), reset, h.SignerText, now);
         t.Runs(h.Wiring);
         ThingLink link = ThingLink.Open(t.Id, now, h.Boot, restarted, restarted ? reset : "", t.Firmware, gatewayId);
         await _links.Add(link);

@@ -73,9 +73,14 @@ enum {
     OWL_KIND_SCREEN = 3,        // the settings of a screen the controller draws itself (docs/PROTOCOL.md 8.1)
     OWL_KIND_VALUES = 4,        // such a screen's other controllers' values (8.2)
     OWL_KIND_HISTORIES = 5,     // its histories (8.3)
+    OWL_KIND_FIRMWARE = 6,      // a firmware over the air (12)
 };
 
 /** The most bytes of a screen's settings, values and histories a controller takes (the server's BuiltScreens). */
+/** A firmware over the air (docs/PROTOCOL.md 12): its signer's fingerprint, the key in its START, its signature. */
+#define OWL_SIGNER 16
+#define OWL_PUBLIC_KEY 65
+#define OWL_SIGNATURE 64
 #define OWL_SCREEN_SETTINGS_MAX 4096
 #define OWL_SCREEN_VALUES_MAX 8192
 #define OWL_SCREEN_HISTORIES_MAX 16384
@@ -92,6 +97,7 @@ enum {
     OWL_DONE_KEPT = 0,
     OWL_DONE_CRC = 1,
     OWL_DONE_UNUSABLE = 2,
+    OWL_DONE_UNSIGNED = 3,      // a firmware whose signature does not hold (docs/PROTOCOL.md 12)
 };
 
 /** The waits of a message that needs an ACK, after each of its four sends, ms. */
@@ -151,3 +157,9 @@ bool owl_setup_parse(const char *line, owl_setup *out);
 
 /** The id as the panel writes it: 32 small hex digits. */
 void owl_id_text(const uint8_t id[OWL_ID], char out[33]);
+
+/** A signer as text (docs/PROTOCOL.md 12): 22 characters of base64url into its 16 bytes; false when it is not that. */
+bool owl_signer_parse(const char *text, uint8_t out[OWL_SIGNER]);
+
+/** A signer's 16 bytes as their 22 characters of base64url. */
+void owl_signer_text(const uint8_t signer[OWL_SIGNER], char out[23]);

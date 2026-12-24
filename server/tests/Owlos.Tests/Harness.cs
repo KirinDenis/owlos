@@ -57,6 +57,10 @@ public sealed partial class Harness
     public MemoryScreens Screens { get; } = new();
     public ScreenFrames Frames { get; } = new();
     public LiveHub Live { get; } = new();
+    public MemoryFirmwareBuilds Builds { get; } = new();
+    public MemoryFirmwareUpdates Updates { get; } = new();
+    public FakeFirmwareBuilder Builder { get; } = new();
+    public FirmwareOptions Firmware { get; } = new();
     public MemoryMailer Mail { get; } = new();
     public Totp Totp { get; } = new();
     public Accounts A { get; }
@@ -74,6 +78,9 @@ public sealed partial class Harness
     /// <summary>A fixed pepper for the tests (32 bytes 0..31).</summary>
     public static readonly byte[] Pepper = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
     public EmailKeys Keys { get; } = KeysOf(Pepper);
+
+    /// <summary>The server's firmware key from the tests' pepper: the key of the test vector owltest checks too (FirmwareSignerTests).</summary>
+    public FirmwareSigner Signer { get; } = new(KeysOf(Pepper));
 
     public Harness(bool requireTotp = true, ThingsOptions? things = null)
     {
@@ -161,9 +168,9 @@ public sealed partial class Harness
 
 
     // The use cases of things, made as the DI container makes them.
-    public EnrolThing EnrolThing() => new(A, BoardKeys, Lines, Catalog, ThingsOptions);
+    public EnrolThing EnrolThing() => new(A, BoardKeys, Lines, Catalog, Signer, ThingsOptions);
 
-    public NewThingToken NewThingToken() => new(A, BoardKeys, Lines, ThingsOptions);
+    public NewThingToken NewThingToken() => new(A, BoardKeys, Lines, Signer, ThingsOptions);
 
     public ReportThing ReportThing() => new(A, Readings, ThingsOptions);
 
@@ -182,6 +189,22 @@ public sealed partial class Harness
     public GetScreenBuild GetScreenBuild() => new(A, Catalog, Screens, Frames, ScreenDrawer());
 
     public GetScreenTwin GetScreenTwin() => new(A, Catalog, Screens, Frames, ScreenDrawer(), ThingsOptions);
+    public DraftScreen DraftScreen() => new(A, Catalog, Screens, Frames, ScreenDrawer(), ThingsOptions);
+
+    private FirmwareQueue? _queue;
+
+    /// <summary>The builds' queue: one, as the server has one.</summary>
+    public FirmwareQueue Queue => _queue ??= new FirmwareQueue(Builds, Builder, Clock, Live);
+
+    public StartBuild StartBuild() => new(A, Catalog, GetScreenBuild(), Builds, Builder, Queue, Live, Options.Create(Firmware));
+
+    public ListBuilds ListBuilds() => new(A, Builds, Builder, Updates, Signer);
+
+    public GetBuild GetBuild() => new(Builds, Builder);
+
+    public SendFirmware SendFirmware() => new(A, GetBuild(), Builder, Updates, Signer, ThingsOptions);
+
+    public BoardFirmware BoardFirmware() => new(A, Updates, Builds, Builder, Signer);
 
     public BoardHello BoardHello() => new(A, Links, BoardKeys, NullLogger<BoardHello>.Instance);
     /// <summary>A thing enrolled by this person: its view and its token.</summary>

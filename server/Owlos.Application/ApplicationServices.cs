@@ -28,6 +28,7 @@ public static class ApplicationServices
         services.AddSingleton<IValidateOptions<FirmwareOptions>, FirmwareOptionsCheck>();
 
         services.AddSingleton<EmailKeys>();
+        services.AddSingleton<FirmwareSigner>();
         services.AddSingleton<LoginThrottle>();
         services.AddSingleton<Accounts>();
         services.AddSingleton<IpGuard>();
@@ -98,9 +99,11 @@ public static class ApplicationServices
         services.AddSingleton<GetScreenPicture>();
         services.AddSingleton<GetScreenBuild>();
         services.AddSingleton<GetScreenTwin>();
+        services.AddSingleton<DraftScreen>();
         services.AddSingleton<StartBuild>();
         services.AddSingleton<ListBuilds>();
         services.AddSingleton<GetBuild>();
+        services.AddSingleton<SendFirmware>();
 
         // The firmware the server builds (docs/ARCHITECTURE.md 11.4), one at a time; IFirmwareBuilder is Infrastructure's.
         services.AddSingleton<FirmwareQueue>();
@@ -116,6 +119,7 @@ public static class ApplicationServices
         services.AddSingleton<BoardPing>();
         services.AddSingleton<BoardGone>();
         services.AddSingleton<BoardWiring>();
+        services.AddSingleton<BoardFirmware>();
         return services;
     }
 }

@@ -259,7 +259,7 @@ public class BuiltScreenTests
 
         await Task.Delay(300);
         Assert.Equal((0, 0), (board.FramesTaken, board.ScreensTaken));
-        Assert.Equal(new ScreenDrawing(true, true), rig.H.Frames.Drawing(t.Thing.Id, "oled1"));
+        Assert.Equal(new ScreenDrawing(true, true, built.Key), rig.H.Frames.Drawing(t.Thing.Id, "oled1"));
         ScreenView view = (await rig.H.ListScreens().Handle(rig.Me)).Value!.Single();
         Assert.Equal((ScreenViews.ByController, false, ScreenViews.Shown), (view.DrawnBy, view.Rebuild, view.State));
         Assert.Equal(5, view.Twin.Split('-').Length);                                  // what its twin in the panel draws from
@@ -284,7 +284,7 @@ public class BuiltScreenTests
         Assert.Null(board.SettingsOf(1));
         Assert.Equal(other.Frame.Crc, board.FrameOf(1)!.Value.Crc);
         Assert.True(await GatewayRig.Until(() => rig.H.Frames.Shown(t.Thing.Id, "oled1")?.Crc == other.Frame.Crc &&
-                                                 rig.H.Frames.Drawing(t.Thing.Id, "oled1") == new ScreenDrawing(false, true)));
+                                                 rig.H.Frames.Drawing(t.Thing.Id, "oled1") == new ScreenDrawing(false, true, built.Key)));
         ScreenView redrawn = (await rig.H.ListScreens().Handle(rig.Me)).Value!.Single();
         Assert.Equal((ScreenViews.ByServer, true, ScreenViews.Shown), (redrawn.DrawnBy, redrawn.Rebuild, redrawn.State));
         Assert.Equal("", redrawn.Twin);
@@ -309,7 +309,7 @@ public class BuiltScreenTests
 
         // It runs its settings, as its session finds: what only the server knows is made for it then, and sent.
         Assert.True(await board.Until(b => b.WiringsTaken == 1, GatewayRig.Wait));
-        Assert.True(await GatewayRig.Until(() => rig.H.Frames.Drawing(t.Thing.Id, "oled1") == new ScreenDrawing(true, true)));
+        Assert.True(await GatewayRig.Until(() => rig.H.Frames.Drawing(t.Thing.Id, "oled1") == new ScreenDrawing(true, true, built.Key)));
         ScreenBuild news = (await rig.H.ScreenDrawer().Draw(thing, oled)).Build!;
         Assert.True(await board.Until(b => b.ValuesTaken == 1 && b.HistoriesTaken == 1, GatewayRig.Wait));
         Assert.Equal(news.Values, board.ScreenValuesOf(1));

@@ -1,5 +1,5 @@
-// What a board keeps across a restart, in NVS: the setup line (its key to the server), the WiFi it joins
-// and the wiring it runs. Each on a key of its own, so one that grows never takes the others with it.
+// What a board keeps across a restart, in NVS: the setup line (its key to the server), the WiFi it joins,
+// the signer whose firmware it takes over the air (docs/PROTOCOL.md 12) and the wiring it runs. Each on a key of its own, so one that grows never takes the others with it.
 // Nothing here is ever printed: the secret and the WiFi's password stay in this file's keys.
 #include <stdio.h>
 #include <string.h>
@@ -181,6 +181,32 @@ bool store_screen_set(int screen, const uint8_t *bytes, size_t len)
     return ok;
 }
 
+bool store_signer_get(uint8_t signer[OWL_SIGNER])
+{
+    nvs_handle_t h;
+    size_t len = OWL_SIGNER;
+    bool ok = false;
+    if (open(NVS_READONLY, &h)) {
+        ok = nvs_get_blob(h, "signer", signer, &len) == ESP_OK && len == OWL_SIGNER;
+        nvs_close(h);
+    }
+    if (!ok) {
+        memset(signer, 0, OWL_SIGNER);
+    }
+    return ok;
+}
+
+bool store_signer_set(const uint8_t signer[OWL_SIGNER])
+{
+    nvs_handle_t h;
+    bool ok = false;
+    if (open(NVS_READWRITE, &h)) {
+        ok = nvs_set_blob(h, "signer", signer, OWL_SIGNER) == ESP_OK && nvs_commit(h) == ESP_OK;
+        nvs_close(h);
+    }
+    return ok;
+}
+
 void store_forget(void)
 {
     nvs_handle_t h;
@@ -188,6 +214,7 @@ void store_forget(void)
         nvs_erase_key(h, "setup");
         nvs_erase_key(h, "ssid");
         nvs_erase_key(h, "pass");
+        nvs_erase_key(h, "signer");
         nvs_erase_key(h, "wiring");
         for (int i = 0; i < OWL_MAX_DISPLAYS; i++) {
             char key[12];

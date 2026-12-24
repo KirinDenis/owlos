@@ -13,4 +13,7 @@ public enum TransferKind : byte
 
     /// <summary>The histories on such a screen, its graphs' and its values' days (docs/PROTOCOL.md 8.3).</summary>
     Histories = 5,
+
+    /// <summary>A firmware over the air (docs/PROTOCOL.md 12): its app, signed by the server's firmware key, into the slot the controller does not run from.</summary>
+    Firmware = 6,
 }
