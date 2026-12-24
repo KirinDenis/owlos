@@ -1,0 +1,8 @@
+# Name,   Type, SubType, Offset,   Size
+# for the 2 MB boards (the round C3). the app has 1.5 MB since 0.18, was 1.31, for the desktop: the
+# tiles gave it up: 448 KB, was 640. what was kept past the new start is found again by its headers
+nvs,      data, nvs,     0x9000,   0x6000
+phy_init, data, phy,     0xf000,   0x1000
+factory,  app,  factory, 0x10000,  0x180000
+# the map's tiles as they came from OpenStreetMap (main/tiles.c)
+tiles,    data, 0x40,    0x190000, 0x70000

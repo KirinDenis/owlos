@@ -4,6 +4,9 @@ This is the map of the new OWLOS: what the pieces are, how they talk to each
 other and where each one lives in this repository. The bytes of the board
 protocol are in [PROTOCOL.md](PROTOCOL.md). The server's own manual (settings,
 accounts, protection, its HTTP API) is [server/README.md](../server/README.md).
+Sections 1 to 10 are the OWLOS being built now (the controller's side of the
+partner and of the gateway is still to come); section 11 is the road beyond
+it, decided in talk and not built yet.
 
 ## 1. The picture
 
@@ -341,3 +344,156 @@ displays there.
 | `partner/` | Not made yet: the partner's firmware for an Arduino on the UART. |
 | `docs/` | This map and the protocol. |
 | `OWLOS/`, `OWLOSAdmin/`, ... | The first OWLOS (Arduino firmware, the Windows admin): kept as a reference, not built or flashed. |
+
+## 11. Where it is going
+
+Decided in talk, not built yet: the shape the next steps keep to.
+
+### 11.1 Sources, stores, actuators
+
+Everything OWLOS handles is one of three things:
+
+- a **source** says values: a sensor on a controller (a DHT22), a button, a
+  touch on a screen, a web service a controller asks (planes, weather, ships);
+- a **store** keeps values over time: the server's database, the history
+  behind every graph (section 7);
+- an **actuator** does something with values: a relay, a buzzer - and a
+  display, which shows them.
+
+A touch screen is both: an actuator, because it shows, and a source, because a
+touch is a value like a button's press. A tap on the screen's twin in the
+browser (11.3) is the same source from another place, not a special case.
+
+Where a value on a screen comes from depends on its time. **Now** comes
+straight from its source: a sensor on the same controller shows at once, with
+no network. **The past** - a graph of the day - comes from the store, since a
+controller has no room for history. Every value on a screen shows its age, as
+in the panel (section 7): a number that stopped coming must look stopped, never
+live.
+
+### 11.2 The controller draws its own screen
+
+Today the server draws (section 8). Next, the controller draws, with the
+renderer of OWLOS Flight Radar (its `core/gfx.c`, MIT, taken as a copy): a
+software renderer in strips of rows, with no whole frame in memory, so it runs
+on an ESP32 without PSRAM - about 200 KB of memory stays free while it draws on
+the 2.8" CYD, measured in the radar's `decomposition/gfx-three-targets`. Its
+board files and panel drivers cover the radar's 19 builds, from a round 1.28"
+to a 10.1".
+
+Why the controller: an alarm shows at once, with no trip to the server, and
+stays when the WiFi drops - the network is what failed the first OWLOS. Only
+values travel, never pictures. The server's pictures (section 8) stay as one
+element among the others, for what only the server can draw (a month's graph,
+say).
+
+Two things change from sections 1 and 2. The controller holds its screen, not
+only the pictures the server sends. And a touch on its own screen sets a value
+there and then - a relay goes on with no server - and the controller reports
+the change as it reports any other.
+
+### 11.3 One screen, two faces
+
+The C that draws on the controller is built to WebAssembly as well, and the
+panel shows the controller's screen with it: the screen's twin. Flight Radar
+does this today over USB (its `web/`).
+
+- What travels is state, not pixels: the controller sends its values and its
+  screen's events over its link (section 4), the server passes them to the
+  browser with the live events (section 6), and the browser draws them with the
+  same code. A tap in the browser goes back to the controller through the
+  server.
+- A tap in the browser is an ordinary write, with the person's rights: it opens
+  no way to an actuator around them.
+- The twin shows what the code draws, not the glass: a panel's colours or its
+  mirroring need a camera.
+- Not decided: whether the browser follows the glass (a page opened in the
+  browser opens on the controller too - for helping a person with their board)
+  or looks at the same values its own way, as a dashboard does. Perhaps both,
+  as two modes.
+
+### 11.4 The firmware, built by the server
+
+The person makes a screen in the panel's screen editor: the elements, where
+they stand, which values they show. **Build** makes a firmware of exactly that,
+and the panel writes it over USB (section 7) or over the air.
+
+- **Built or set.** The structure is built: which elements, where, their code.
+  The values are settings, sent as the wiring is (section 3): a threshold, the
+  units, the colours, which value a dial shows. A new threshold is no reason to
+  build.
+- **The sources in git on the server.** Every build knows its commit and can
+  be made again; the controller says which build it runs.
+- **A cache of builds.** The same inputs - the sources, the board, the chip,
+  the ESP-IDF version - give the same key and the same file, made once; a
+  change compiles only what changed.
+- **Seen before it is written.** The same sources are built to WebAssembly
+  too, so the editor shows the firmware's real screen before anything goes to a
+  board.
+- **Over the air, safely.** The partition table has two app slots already
+  (`firmware/partitions.csv`). A new firmware must reach the server within a
+  set time, or the controller goes back to the slot it came from (ESP-IDF's
+  rollback); and it takes only a firmware the server has signed.
+- **No outside service.** The server builds by itself. A GitHub fork that the
+  server fills and whose Actions build is a later, second way, never the only
+  one.
+
+### 11.5 What a build may hold
+
+For now only OWLOS's own components: the person picks and sets them and sends
+no code, so a harmful firmware cannot be made through the server at all.
+
+When a model writes code (an MCP for OWLOS, later), three barriers come first:
+
+- **A closed box.** The build runs with no network, no secrets and limits on
+  time, memory and size. A C file can pull any file it can read into the
+  firmware or into the build's log (`#include`, `.incbin`), so the box holds
+  nothing to take.
+- **OWLOS's functions only.** The model's code is compiled on its own and may
+  call only what OWLOS gives it: the device code, the renderer, the
+  components. Raw WiFi frames (jammers, fake access points), a USB keyboard
+  that types by itself, pins taken directly: refused before the firmware is
+  linked.
+- **A record.** Every build belongs to an account, with limits and a record of
+  who built what: the server is no anonymous factory.
+
+The model's code reaches the devices only through the firmware's device code,
+which keeps the safe states of section 3, and a firmware a model made is
+written to a board only after the person's Yes.
+
+### 11.6 Web services as sources
+
+A web service is a source like a sensor: planes (ADS-B), weather, ships, the
+air. Its terms come with it, and each such source says:
+
+- **where it is fetched**: on the controller, or on the server;
+- **what may be kept**: its history, as a sensor's - or nothing;
+- **whose it is**: the credit its terms ask for, drawn wherever its values
+  show.
+
+Some services allow personal, non-commercial use only: adsb.fi, for one, as
+recorded in Flight Radar's skill `esp32-data-sources`, which lists each
+service's terms. A controller that fetches for its own person is that use; a
+shared server that fetches once and hands the data to many people is not. So
+such a service is fetched by the controller, as Flight Radar does, and is kept
+nowhere: its values go to the controller's screen and to that screen's twin in
+its person's browser (11.3), and nowhere else. The server passes them on and
+keeps none of them, not even the last; the panel's graphs, dashboards and value
+pages do not offer them.
+
+The platform keeps to this by itself: the store writes nothing for such a
+source, the screen editor offers no graph of the day on it, and the element
+that shows it draws its credit.
+
+Then the radar's and the weather's HUDs are elements of a screen (11.4) on
+these sources: connect a service, put its HUD on a screen, set it, build.
+
+### 11.7 The order
+
+- **Now**: the OWLOS of sections 1 to 10, its firmware built by the server from
+  OWLOS's components (11.4), and a screen the controller draws itself, with its
+  twin in the browser (11.2, 11.3).
+- **Laid in, not built**: web services as sources (11.6). The model has room
+  for them from the start; the services come later.
+- **Later**: a GitHub fork as a second way to build; code by a model over an
+  MCP, after the barriers of 11.5.

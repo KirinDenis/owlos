@@ -1,0 +1,8 @@
+# both boards. the chip's own settings are in sdkconfig.defaults.esp32 and .esp32c3, read after this
+# the frame loop is all the work there is: code built for speed, a 1 ms tick
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_FREERTOS_HZ=1000
+# the scene's frame works out every fish on this task's stack
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

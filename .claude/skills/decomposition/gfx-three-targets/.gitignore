@@ -1,0 +1,6 @@
+# what the builds make: every target builds it again from the sources
+desktop/build/
+desktop/shots/
+esp32/build/
+web/*.js
+web/*.wasm

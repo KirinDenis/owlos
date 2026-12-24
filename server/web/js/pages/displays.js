@@ -142,7 +142,8 @@ function screenCard(v) {
   const about = h("p", { class: "owl-muted owl-small mb-0" });
   const stateLine = h("p", { class: "owl-screen-state owl-small mb-0", id: `${id}-state` });
   const zoneNote = h("div", { class: "alert alert-warning owl-small py-2 px-3 mb-0", role: "status" });
-  const saved = h("p", { class: "owl-muted owl-small mb-0", id: `${id}-saved`, "aria-live": "polite" });
+  zoneNote.hidden = true;   // paint() shows it only when there is a note: the first paint with none changes nothing
+  const saved =h("p", { class: "owl-muted owl-small mb-0", id: `${id}-saved`, "aria-live": "polite" });
 
   const showsId = `${id}-shows`;
   const shows = h("select", { class: "form-select", id: showsId, "aria-describedby": `${id}-saved` });

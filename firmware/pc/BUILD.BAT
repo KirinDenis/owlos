@@ -1,9 +1,11 @@
 @echo off
-rem The OWLOS protocol's C on this PC, with Visual Studio 2022's compiler:
-rem   BUILD.BAT            builds owltest.exe and owlpc.exe in pc\build, runs owltest
+rem The OWLOS protocol's C and the screens' on this PC, with Visual Studio 2022's compiler:
+rem   BUILD.BAT            builds owltest.exe, owlpc.exe and owlpreview.exe in pc\build,
+rem                        runs owltest and owlpreview (its pictures in pc\build\shots)
 rem   BUILD.BAT run FILE   then runs owlpc.exe against the server its setup line names
 rem                        (FILE holds the line: owl1 <host> <port> <id> <secret>)
 rem owlpc is a controller on the PC: the same owl_proto the boards run, made-up devices.
+rem owlpreview draws what a controller draws on its own screen, with the boards' owl_gfx.
 rem Exit code: 0 built and checked, 1 a build or a check failed, 9 no compiler here.
 setlocal
 set VCVARS=C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat
@@ -29,6 +31,18 @@ if errorlevel 1 (
   echo owlpc did not build
   exit /b 1
 )
+set GFX=..\components\owl_gfx
+set SCREEN=..\components\owl_screen
+set DRAW=%GFX%\gfx.c %GFX%\font.c %GFX%\fonts\*.c %SCREEN%\screen.c %SCREEN%\tiles.c %SCREEN%\letters.c %SCREEN%\shapes.c %SCREEN%\words.c
+if not exist build\shots mkdir build\shots
+cl /nologo /W4 /WX /wd4996 /O2 /std:c11 /I%GFX%\include /I%SCREEN%\include /I%SCREEN% /Fobuild\ /Fdbuild\ preview.c png.c %DRAW% /Fe:build\owlpreview.exe >build\preview.log
+if errorlevel 1 (
+  type build\preview.log
+  echo owlpreview did not build
+  exit /b 1
+)
 build\owltest.exe
+if errorlevel 1 exit /b 1
+build\owlpreview.exe
 if errorlevel 1 exit /b 1
 if /i "%~1"=="run" build\owlpc.exe --line-file "%~2"

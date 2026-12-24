@@ -1,0 +1,6 @@
+# the round CrowPanel: an ESP32-C3, one RISC-V core at 160 MHz without a floating point unit.
+# 2 MB of flash is assumed, some of these boards have 4
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_160=y
+CONFIG_ESPTOOLPY_FLASHSIZE_2MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y

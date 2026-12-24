@@ -53,8 +53,11 @@ if exist "%BDIR%\CMakeCache.txt" (
   )
 )
 set ARGS=-B %BDIR% "-DSDKCONFIG=%~dp0%BDIR%\sdkconfig" -DIDF_TARGET=%CHIP%
-rem a build that fails must not leave the last one behind, to be copied and flashed as if it were new
+rem a build that fails must not leave the last one behind, to be copied and flashed as if it were new.
+rem ninja knows the image by its stamp, not by the file: without the stamp it makes the image again
+rem from the program, so a build with nothing changed comes right too
 if exist "%BDIR%\owlos.bin" del "%BDIR%\owlos.bin"
+if exist "%BDIR%\.bin_timestamp" del "%BDIR%\.bin_timestamp"
 idf.py %ARGS% build
 if errorlevel 1 (
   echo the build for %CHIP% did not come right

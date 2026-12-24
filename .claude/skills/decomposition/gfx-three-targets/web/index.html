@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One renderer, three targets</title>
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; min-height: 100vh; background: #0b0f16; color: #c8d3e3;
+    font: 15px/1.5 system-ui, sans-serif; display: flex; flex-direction: column; align-items: center;
+  }
+  main { width: min(100% - 32px, 980px); padding: 24px 0 40px; }
+  h1 { font-size: 20px; margin: 0 0 4px; color: #eef3fb; }
+  p { margin: 0 0 16px; color: #8d9ab0; }
+  nav { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+  nav a {
+    color: #c8d3e3; text-decoration: none; padding: 6px 14px; border-radius: 6px;
+    border: 1px solid #2a3446; background: #121925;
+  }
+  nav a.on { border-color: #4fb7ff; color: #eef3fb; }
+  .bezel {
+    background: #05070b; border: 1px solid #222b3a; border-radius: 10px; padding: 14px;
+    box-shadow: 0 10px 40px #0008;
+  }
+  canvas {
+    display: block; width: 100%; height: auto; image-rendering: pixelated;
+    touch-action: none; cursor: pointer; border-radius: 2px;
+  }
+  .stats { margin-top: 10px; font: 13px ui-monospace, monospace; color: #6f7d94; }
+</style>
+</head>
+<body>
+<main>
+  <h1>One renderer, three targets</h1>
+  <p>The C below draws this screen on an ESP32, into PNG files on a PC and here, in your browser.
+     Click or tap the picture: it is the board's touch screen.</p>
+  <nav id="scenes">
+    <a href="?scene=aquarium" data-scene="aquarium">Aquarium</a>
+    <a href="?scene=basics" data-scene="basics">Basics</a>
+  </nav>
+  <div class="bezel"><canvas id="screen"></canvas></div>
+  <div class="stats" id="stats">loading</div>
+</main>
+<script>
+  /* which scene: ?scene=basics or ?scene=aquarium. each is its own build, basics.js and aquarium.js */
+  const params = new URLSearchParams(location.search);
+  const scene = params.get('scene') === 'basics' ? 'basics' : 'aquarium';
+  for (const a of document.querySelectorAll('#scenes a')) {
+    a.classList.toggle('on', a.dataset.scene === scene);
+  }
+  const canvas = document.getElementById('screen');
+  const stats = document.getElementById('stats');
+
+  function load(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('could not load ' + src));
+      document.head.appendChild(s);
+    });
+  }
+
+  async function start() {
+    await load(scene + '.js');
+    const factory = scene === 'basics' ? window.Basics : window.Aquarium;
+    const m = await factory();
+    const w = m._web_width();
+    const h = m._web_height();
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    const image = ctx.createImageData(w, h);
+    m._web_init();
+
+    /* the pointer is the finger, in the screen's own pixels */
+    let down = false;
+    function touch(e, d) {
+      const r = canvas.getBoundingClientRect();
+      const x = Math.floor((e.clientX - r.left) * w / r.width);
+      const y = Math.floor((e.clientY - r.top) * h / r.height);
+      m._web_touch(x, y, d ? 1 : 0);
+    }
+    canvas.addEventListener('pointerdown', (e) => {
+      down = true;
+      canvas.setPointerCapture(e.pointerId);
+      touch(e, true);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (down) {
+        touch(e, true);
+      }
+    });
+    const lift = (e) => {
+      if (down) {
+        down = false;
+        touch(e, false);
+      }
+    };
+    canvas.addEventListener('pointerup', lift);
+    canvas.addEventListener('pointercancel', lift);
+
+    const t0 = performance.now();
+    let frames = 0;
+    let spent = 0;
+    let since = t0;
+    function frame(now) {
+      const a = performance.now();
+      const ptr = m._web_frame(now - t0);
+      spent += performance.now() - a;
+      image.data.set(m.HEAPU8.subarray(ptr, ptr + w * h * 4));
+      ctx.putImageData(image, 0, 0);
+      frames++;
+      if (now - since >= 1000) {
+        stats.textContent = scene + ', ' + w + 'x' + h + ', ' + Math.round(frames * 1000 / (now - since)) +
+          ' frames a second, the C draws one in ' + (spent / frames).toFixed(1) + ' ms';
+        frames = 0;
+        spent = 0;
+        since = now;
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  start().catch((e) => {
+    stats.textContent = e.message + '. Build it first (web/BUILD.BAT or web/build.sh) and serve this folder over http.';
+  });
+</script>
+</body>
+</html>
