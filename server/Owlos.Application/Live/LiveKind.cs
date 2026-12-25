@@ -27,6 +27,9 @@ public static class LiveKind
     /// <summary>The controller was deleted.</summary>
     public const string Removed = "removed";
 
+    /// <summary>The controller's owner was blocked: its session ends now, and its HELLO is refused (ERROR 3) until the owner is unblocked.</summary>
+    public const string Refused = "refused";
+
     /// <summary>A display (Driver: its device): what it shows was chosen, a picture was drawn, its controller shows it (Name, LiveScreen).</summary>
     public const string Screen = "screen";
 

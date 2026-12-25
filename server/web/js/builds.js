@@ -30,6 +30,7 @@ export function mountBuilds(body, { thingId, cat }) {
   let held = null;
   let reading = 0;
   let sending = false;
+  let opening = false;                                 // the firmware's USB dialog is being opened
   let airError = "";
   const lines = [];
 
@@ -260,11 +261,17 @@ export function mountBuilds(body, { thingId, cat }) {
 
   async function write() {
     const b = latest();
-    if (!b || b.state !== "done") {
+    if (!b || b.state !== "done" || opening) {
       return;
     }
-    const { setUpOverUsb } = await import("./usb/setup.js");
-    setUpOverUsb({ thing, chips: cat.chips, onPage: true, build: { id: b.id, version: b.version, chip: b.chip }, signer: list.signer });
+    // a double click opens one dialog: the second click comes while the first loads it
+    opening = true;
+    try {
+      const { setUpOverUsb } = await import("./usb/setup.js");
+      setUpOverUsb({ thing, chips: cat.chips, onPage: true, build: { id: b.id, version: b.version, chip: b.chip }, signer: list.signer });
+    } finally {
+      opening = false;
+    }
   }
 
   /* the build's log as it is made; a finished build's log comes whole, then the stream ends */

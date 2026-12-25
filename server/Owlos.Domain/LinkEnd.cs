@@ -21,7 +21,7 @@ public static class LinkEnd
     /// <summary>The person gave the controller a new secret: the old one's session ends at once.</summary>
     public const string KeyChanged = "key_changed";
 
-    /// <summary>The server ended it: the controller broke the protocol (a transfer it never took, too many packets).</summary>
+    /// <summary>The server ended it: the controller broke the protocol (a transfer it never took, too many packets), or its owner was blocked.</summary>
     public const string Dropped = "dropped";
 
     public static readonly IReadOnlyList<string> All = new[] { Silent, Bye, Restarted, Rejoined, ServerStopped, KeyChanged, Dropped };

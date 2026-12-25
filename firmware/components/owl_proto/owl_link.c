@@ -124,7 +124,8 @@ void owl_link_init(owl_link *l)
 
 void owl_link_start(owl_link *l, uint64_t now)
 {
-    l->hello_count = 0;
+    // hello_count goes on: the server takes a HELLO only with a count past the last one of this boot (docs/PROTOCOL.md 4),
+    // so one set back to 0 by a WiFi that came back would be refused until it caught up again
     start_hello(l, now);
 }
 
@@ -418,13 +419,17 @@ void owl_link_tick(owl_link *l, uint64_t now)
         put_declare_part(l, now);
         return;
     }
-    if (l->report_from >= 0) {
-        put_report(l, now, l->report_from);
-        return;
-    }
     if (l->declared && l->values->version != l->declared_version) {
+        // the values changed (a new wiring): declared again before any report, and the rest of a report going is
+        // let go - numbered by the new values, the server would take them for the old ones. Every value is
+        // reported once the declaration is in.
+        l->report_from = -1;
         queue_declare(l);
         put_declare_part(l, now);
+        return;
+    }
+    if (l->report_from >= 0) {
+        put_report(l, now, l->report_from);
         return;
     }
     if (!l->declared) {
@@ -504,9 +509,24 @@ static void on_welcome(owl_link *l, uint8_t *d, size_t n, const owl_header *h, u
         (unsigned)(l->report_ms / 1000), declare ? ", declare" : "", wiring != l->wiring_crc ? ", a new wiring follows" : "");
 }
 
-/** The wishes of a SET or a REPORT's ACK: read whole first, then carried out; false when they do not read. */
+/** The values are the ones the server has: declared, and not changed since (a new wiring changes them). */
+static bool declared_now(const owl_link *l)
+{
+    return l->declared && l->values->version == l->declared_version;
+}
+
+/**
+ * The wishes of a SET or a REPORT's ACK: read whole first, then carried out; false when they do not read.
+ * They are numbered by the declaration the server has: values changed since are not those numbers any more,
+ * so none is carried out - one would land on another device. The server says them again once it has the new
+ * declaration (docs/PROTOCOL.md 6).
+ */
 static bool take_wishes(owl_link *l, owl_r *r)
 {
+    if (!declared_now(l)) {
+        say(l, "wishes for the values before the new wiring: not carried out");
+        return true;
+    }
     owl_r check = *r;
     uint8_t count = owl_r_u8(&check);
     char text[256];
@@ -580,7 +600,7 @@ static bool take_wishes(owl_link *l, owl_r *r)
     return true;
 }
 
-static void on_ack(owl_link *l, owl_r *r)
+static void on_ack(owl_link *l, owl_r *r, uint64_t now)
 {
     uint32_t acked = owl_r_u32(r);
     if (r->bad || l->out_type == 0) {
@@ -615,6 +635,14 @@ static void on_ack(owl_link *l, owl_r *r)
         break;
     case OWL_PING:
         l->pings++;
+        if (owl_r_left(r) >= 8) {
+            // the server's clock again: the board's own drifts, a minute a month, from the WELCOME's alone
+            uint64_t time = owl_r_u64(r);
+            if (!r->bad) {
+                l->server_ms = time;
+                l->server_ms_at = now;
+            }
+        }
         break;
     default:
         break;
@@ -730,6 +758,7 @@ static void on_start(owl_link *l, const owl_header *h, owl_r *r)
             if (firmware) {
                 memcpy(l->tr_key, key, sizeof key);
                 memcpy(l->tr_signature, signature, sizeof signature);
+                memset(l->tr_head, 0, sizeof l->tr_head);
                 owl_port_sha256_begin();
                 say(l, "a firmware over the air: %u bytes", (unsigned)size);
             }
@@ -755,6 +784,10 @@ static void on_data(owl_link *l, const owl_header *h, owl_r *r)
             l->tr_running = owl_crc32(l->tr_running, bytes, len);
             if (l->tr_kind == OWL_KIND_FIRMWARE) {
                 owl_port_sha256_add(bytes, len);
+                if (at < OWL_APP_HEAD) {
+                    size_t head = OWL_APP_HEAD - at < len ? OWL_APP_HEAD - at : len;
+                    memcpy(l->tr_head + at, bytes, head);
+                }
                 if (l->tr_good && !l->hooks.firmware_write(l->hooks.ctx, bytes, len)) {
                     l->tr_good = false;             // the slot would not take it: its DONE says so
                 }
@@ -773,15 +806,21 @@ static void on_data(owl_link *l, const owl_header *h, owl_r *r)
     send_ack(l, h->seq, more, sizeof more);
 }
 
-/** A firmware's DONE (docs/PROTOCOL.md 12): whole, then its signature over what came under the key its START named, then its slot. */
+/**
+ * A firmware's DONE (docs/PROTOCOL.md 12): whole, then its signature - for this controller - over what came under the
+ * key its START named, then its slot, then no older than the one it runs. An app whose header names no version is the
+ * slot's to refuse (firmware_end).
+ */
 static uint8_t firmware_done(owl_link *l, bool whole)
 {
-    uint8_t digest[32];
-    owl_port_sha256_end(digest);
+    uint8_t image[32];
+    owl_port_sha256_end(image);
     if (!whole) {
         l->hooks.firmware_end(l->hooks.ctx, false);
         return OWL_DONE_CRC;
     }
+    uint8_t digest[32];
+    owl_firmware_digest(l->id, image, digest);
     if (!owl_port_verify(l->tr_key, digest, l->tr_signature)) {
         say(l, "a firmware whose signature does not hold: not taken");
         l->hooks.firmware_end(l->hooks.ctx, false);
@@ -790,6 +829,12 @@ static uint8_t firmware_done(owl_link *l, bool whole)
     if (!l->tr_good) {
         l->hooks.firmware_end(l->hooks.ctx, false);
         return OWL_DONE_UNUSABLE;
+    }
+    char version[33];
+    if (owl_app_version(l->tr_head, version) && owl_version_older(version, l->firmware)) {
+        say(l, "an older firmware (%s, it runs %s): not taken", version, l->firmware);
+        l->hooks.firmware_end(l->hooks.ctx, false);
+        return OWL_DONE_OLDER;
     }
     return l->hooks.firmware_end(l->hooks.ctx, true);
 }
@@ -877,6 +922,16 @@ static void on_config(owl_link *l, const owl_header *h, owl_r *r)
     }
 }
 
+/** A plain ERROR's nonce, after its code and text: the one of the last HELLO this controller said (docs/PROTOCOL.md 5). */
+static bool answers_our_hello(const owl_link *l, const uint8_t *body, size_t len)
+{
+    if (len < 2) {
+        return false;
+    }
+    size_t at = 2 + (size_t)body[1];        // past the code and the text
+    return len >= at + OWL_NONCE && memcmp(body + at, l->board_nonce, OWL_NONCE) == 0;
+}
+
 static void on_error(owl_link *l, owl_r *r, uint64_t now)
 {
     uint8_t code = owl_r_u8(r);
@@ -884,6 +939,11 @@ static void on_error(owl_link *l, owl_r *r, uint64_t now)
     owl_r_str8(r, text, sizeof text);
     if (r->bad) {
         text[0] = 0;
+    }
+    for (char *c = text; *c != 0; c++) {
+        if ((unsigned char)*c < 0x20 || *c == 0x7f) {
+            *c = '?';                       // a line of its own in the log would pass for the controller's (the USB console)
+        }
     }
     l->last_error = code;
     say(l, "error %u: %s%s%s", (unsigned)code, owl_link_error_words(code), text[0] ? ", the server says: " : "", text);
@@ -928,10 +988,13 @@ void owl_link_packet(owl_link *l, uint8_t *d, size_t n, uint64_t now)
     }
 
     if (h.flags & OWL_F_PLAIN) {
-        // Anyone on the way can make a plain packet: in a session only "no such session" is believed, the one
-        // a restarted server cannot seal.
+        // Anyone on the way can make a plain packet. "No such session" is believed as it is: a restarted server can
+        // neither seal it nor know the HELLO it answers, and it costs a HELLO, nothing more. Any other plain ERROR
+        // answers a HELLO and says that HELLO's nonce back (docs/PROTOCOL.md 5): one that does not is somebody
+        // else's, sending the controller away for an hour.
         if (h.type == OWL_ERROR && h.session == 0 && h.length >= 1) {
-            bool believed = l->stage != OWL_LINK_SESSION || d[OWL_HEADER] == OWL_E_NO_SESSION;
+            bool believed = d[OWL_HEADER] == OWL_E_NO_SESSION
+                            || (l->stage == OWL_LINK_HELLO && answers_our_hello(l, d + OWL_HEADER, h.length));
             if (believed) {
                 owl_r r;
                 owl_r_init(&r, d + OWL_HEADER, h.length);
@@ -962,7 +1025,7 @@ void owl_link_packet(owl_link *l, uint8_t *d, size_t n, uint64_t now)
     owl_r_init(&r, body, len);
     switch (h.type) {
     case OWL_ACK:
-        on_ack(l, &r);
+        on_ack(l, &r, now);
         break;
     case OWL_SET:
         if (take_wishes(l, &r)) {

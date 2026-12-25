@@ -34,7 +34,14 @@ if (hash.get("reset")) {
     }
   }
 
-  const me = await whoAmI();
+  let me = null;
+  try {
+    me = await whoAmI();
+  } catch (e) {
+    // the server does not answer: the sign-in card says so, not a page left at "Loading..."
+    note = { kind: "danger", text: e.message };
+  }
+
   if (me) {
     await shell("account", "Account");
     account(me, note);

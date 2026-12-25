@@ -34,11 +34,14 @@ public sealed class BoardsOptions
     [Range(1, 60_000)]
     public int MaxSessions { get; set; } = 1000;
 
-    /// <summary>Packets one address may send in a second; past it they are dropped until the next second (README.md 3: a board never blocks an address).</summary>
+    /// <summary>
+    /// Packets outside a session one network (an IPv4 address, an IPv6 /64) may send in a second; past it they are dropped until
+    /// the next second. A session's own packets are never counted (README.md 6), and a board never blocks an address (3).
+    /// </summary>
     [Range(1, 100_000)]
     public int PacketsPerSecond { get; set; } = 200;
 
-    /// <summary>HELLOs one address may send in a minute: each one costs a lookup in the database.</summary>
+    /// <summary>HELLOs one network may send in a minute: each one costs a lookup in the database.</summary>
     [Range(1, 100_000)]
     public int HellosPerMinute { get; set; } = 60;
 

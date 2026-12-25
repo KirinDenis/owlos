@@ -33,9 +33,10 @@ public sealed class UdpGateway : BackgroundService
     private readonly ILinks _links;
     private readonly ILogger<UdpGateway> _log;
     private readonly AddressMeter _meter;
+    // Full: TryWrite says false, and the controller is told ERROR 5 (DropWrite would take the HELLO, drop it and still say true).
     private readonly Channel<HelloItem> _hellos = Channel.CreateBounded<HelloItem>(new BoundedChannelOptions(256)
     {
-        FullMode = BoundedChannelFullMode.DropWrite,
+        FullMode = BoundedChannelFullMode.Wait,
         SingleReader = true,
     });
 
@@ -146,7 +147,7 @@ public sealed class UdpGateway : BackgroundService
             }
 
             IPEndPoint from = (IPEndPoint)r.RemoteEndPoint;
-            if (r.ReceivedBytes > Packets.MaxPacket || !_meter.Packet(from.Address, _parts.Clock.UtcNow))
+            if (r.ReceivedBytes > Packets.MaxPacket)
             {
                 continue;
             }
@@ -155,7 +156,12 @@ public sealed class UdpGateway : BackgroundService
         }
     }
 
-    /// <summary>A packet that came this way (straight, or out of a gateway's FORWARD): to the HELLO worker, or to its session.</summary>
+    /// <summary>
+    /// A packet that came this way (straight, or out of a gateway's FORWARD): to the HELLO worker, or to its session.
+    /// Only what comes outside a session counts against its address (docs/ARCHITECTURE.md 9) - a HELLO, a packet for
+    /// a session that is not there: a session's own packets are for its seal to judge, so a flood from the same
+    /// address (a neighbour behind the same router, or a forged one) cannot cut a controller off.
+    /// </summary>
     public void Dispatch(byte[] packet, BoardPath path)
     {
         if (!PacketHeader.TryRead(packet, out PacketHeader h))
@@ -163,16 +169,20 @@ public sealed class UdpGateway : BackgroundService
             return;
         }
 
+        // A child's packets in a FORWARD count against its gateway's address: any session may FORWARD, and HELLOs that way
+        // would otherwise pass uncounted - each one a read of the database by the one HELLO worker.
+        IPEndPoint? from = path.Address ?? path.Gateway?.Path.Address;
+        DateTimeOffset now = _parts.Clock.UtcNow;
         if (h.Type == PacketType.Hello && h.Session == 0 && !h.IsPlain)
         {
-            if (path.Address is not null && !_meter.Hello(path.Address.Address, _parts.Clock.UtcNow))
+            if (from is not null && (!_meter.Packet(from.Address, now) || !_meter.Hello(from.Address, now)))
             {
                 return;
             }
 
             if (!_hellos.Writer.TryWrite(new HelloItem(packet, h, path)))
             {
-                SendError(path, ErrorCode.Busy, "busy", packet.Length);
+                SendError(path, ErrorCode.Busy, "busy", packet.Length, HelloPrefix.Of(packet, h)?.BoardNonce);
             }
 
             return;
@@ -187,7 +197,11 @@ public sealed class UdpGateway : BackgroundService
         BoardSession? s = Table.ByNumber(h.Session);
         if (s is null)
         {
-            SendError(path, ErrorCode.NoSession, "", packet.Length);
+            if (from is null || _meter.Packet(from.Address, now))
+            {
+                SendError(path, ErrorCode.NoSession, "", packet.Length);
+            }
+
             return;
         }
 
@@ -226,14 +240,14 @@ public sealed class UdpGateway : BackgroundService
 
         if (prefix.Version != Packets.Version)
         {
-            SendError(item.Path, ErrorCode.Version, "v1", item.Packet.Length);
+            SendError(item.Path, ErrorCode.Version, "v1", item.Packet.Length, prefix.BoardNonce);
             return;
         }
 
         (HelloKey? key, ErrorCode error) = await _parts.Hello.Find(prefix.Controller);
         if (key is null)
         {
-            SendError(item.Path, error, "", item.Packet.Length);
+            SendError(item.Path, error, "", item.Packet.Length, prefix.BoardNonce);
             return;
         }
 
@@ -245,7 +259,7 @@ public sealed class UdpGateway : BackgroundService
 
         if (body is null)
         {
-            SendError(item.Path, ErrorCode.WrongKey, "wrong key", item.Packet.Length);
+            SendError(item.Path, ErrorCode.WrongKey, "wrong key", item.Packet.Length, prefix.BoardNonce);
             return;
         }
 
@@ -262,14 +276,14 @@ public sealed class UdpGateway : BackgroundService
 
         if (Table.Count >= _boards.MaxSessions && Table.ByThing(key.Thing.Id) is null)
         {
-            SendError(item.Path, ErrorCode.Busy, "busy", item.Packet.Length);
+            SendError(item.Path, ErrorCode.Busy, "busy", item.Packet.Length, prefix.BoardNonce);
             return;
         }
 
         HelloTaken? taken = await _parts.Hello.Accept(key.Thing, hello, item.Path.Gateway?.ThingId);
         if (taken is null)
         {
-            SendError(item.Path, ErrorCode.OldHello, "", item.Packet.Length);
+            SendError(item.Path, ErrorCode.OldHello, "", item.Packet.Length, prefix.BoardNonce);
             return;
         }
 
@@ -343,11 +357,11 @@ public sealed class UdpGateway : BackgroundService
     }
 
     /// <summary>
-    /// The news a session acts on: a wish, a new wiring, a new key, the controller removed, a new picture for one of its
-    /// displays, a firmware sent to it over the air.
+    /// The news a session acts on: a wish, a new wiring, a new key, the controller removed or its owner blocked, a new picture
+    /// for one of its displays, a firmware sent to it over the air.
     /// </summary>
     private static bool ForSessions(LiveEvent e) =>
-        e.Kind == LiveKind.Wish || e.Kind == LiveKind.Wiring || e.Kind == LiveKind.Key || e.Kind == LiveKind.Removed
+        e.Kind == LiveKind.Wish || e.Kind == LiveKind.Wiring || e.Kind == LiveKind.Key || e.Kind == LiveKind.Removed || e.Kind == LiveKind.Refused
         || (e.Kind == LiveKind.Screen && e.Name == LiveScreen.Drawn)
         || (e.Kind == LiveKind.Update && e.Value == UpdateView.StateWord(UpdateState.Waiting));
 
@@ -374,6 +388,10 @@ public sealed class UdpGateway : BackgroundService
         }
     }
 
-    /// <summary>An ERROR outside a session: plain, never larger than the packet it answers.</summary>
-    private void SendError(BoardPath path, ErrorCode code, string text, int answered) => SendTo(path, ErrorMessage.PlainFor(code, text, answered));
+    /// <summary>
+    /// An ERROR outside a session: plain, never larger than the packet it answers. One in answer to a HELLO says
+    /// that HELLO's nonce back, or the controller does not believe it (docs/PROTOCOL.md 5).
+    /// </summary>
+    private void SendError(BoardPath path, ErrorCode code, string text, int answered, byte[]? helloNonce = null) =>
+        SendTo(path, ErrorMessage.PlainFor(code, text, answered, helloNonce));
 }

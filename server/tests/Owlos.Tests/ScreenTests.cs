@@ -17,6 +17,29 @@ public sealed class ScreenTests
 {
     internal static readonly DateTimeOffset Noon = new(2030, 1, 1, 12, 0, 0, TimeSpan.Zero);
 
+    [Fact]
+    public async Task A_display_takes_no_dashboard_of_more_tiles_than_it_lays_out_and_the_one_it_shows_cannot_grow_past_them()
+    {
+        Rig rig = await Ready();
+        static TileRequest[] Notes(int n) => Enumerable.Range(0, n)
+            .Select(i => new TileRequest(TileKind.Text, i % 2, i / 2, 1, 1, "Note " + (i + 1), null, null, null, null, null, null)).ToArray();
+        Guid big = await Dashboard(rig, Notes(BuiltScreens.MaxTiles + 1));
+
+        Result<ScreenView> refused = await rig.H.SetScreen().Handle(rig.Me, rig.Thing.Id, "oled1", new ScreenRequest(big, "UTC"));
+
+        Assert.Equal(Errors.BadDashboard, refused.Error?.Code);
+        Assert.Contains($"{BuiltScreens.MaxTiles} tiles at most: this dashboard has {BuiltScreens.MaxTiles + 1}", refused.Error!.Message);
+
+        Guid shown = await Dashboard(rig, Notes(BuiltScreens.MaxTiles));
+        Assert.True((await rig.H.SetScreen().Handle(rig.Me, rig.Thing.Id, "oled1", new ScreenRequest(shown, "UTC"))).Ok);
+        Result<DashboardView> grown = await new SaveDashboard(rig.H.A, rig.H.Dashboards, rig.H.Screens, rig.H.ThingsOptions)
+            .Handle(rig.Me, shown, new DashboardRequest("Hall", 2, Notes(BuiltScreens.MaxTiles + 1)));
+        Assert.Equal(Errors.BadDashboard, grown.Error?.Code);
+        Assert.StartsWith("A display shows this dashboard", grown.Error!.Message);
+        Assert.True((await new SaveDashboard(rig.H.A, rig.H.Dashboards, rig.H.Screens, rig.H.ThingsOptions)
+            .Handle(rig.Me, big, new DashboardRequest("Hall", 2, Notes(Owlos.Domain.Dashboard.MaxTiles)))).Ok);   // one no display shows: the browser's 48
+    }
+
     // -- the frame (ViewOwl's palette + LZ4, 0x03) ---------------------------------------------
 
     [Fact]
@@ -280,7 +303,7 @@ public sealed class ScreenTests
     internal static async Task<Guid> Dashboard(Rig rig, params TileRequest[] tiles)
     {
         Result<DashboardView> made = await new AddDashboard(rig.H.A, rig.H.Dashboards).Handle(rig.Me, new NewDashboardRequest("Hall"));
-        Result<DashboardView> saved = await new SaveDashboard(rig.H.A, rig.H.Dashboards, rig.H.ThingsOptions)
+        Result<DashboardView> saved = await new SaveDashboard(rig.H.A, rig.H.Dashboards, rig.H.Screens, rig.H.ThingsOptions)
             .Handle(rig.Me, made.Value!.Id, new DashboardRequest("Hall", 2, tiles));
         Assert.True(saved.Ok, saved.Error?.Message);
         return made.Value!.Id;
@@ -415,5 +438,50 @@ public sealed class ScreenTests
             return board.FramesTaken == 2;
         }));
         Assert.NotEqual(crc, board.FrameOf(1)!.Value.Crc);
+    }
+
+    [Fact]
+    public async Task A_board_s_picture_says_online_for_as_long_as_its_session_hears_it()
+    {
+        await using GatewayRig rig = await GatewayRig.Start();
+        (ThingWithToken t, SetupLine line) = await rig.Enrol();
+        BoardClient board = rig.Board(line);
+        Assert.True(await board.Until(b => b.Reports >= 1, GatewayRig.Wait));
+        Result<WiringOutcome> w = await rig.H.SetWiring().Handle(rig.Me, t.Thing.Id, OledWiring(), rig.H.Caller);
+        Assert.True(w.Ok, w.Error?.Message);
+        Assert.True(await GatewayRig.Until(async () => (await rig.H.Things.ById(t.Thing.Id)) is { } k && k.BoardWiringCrc == k.WiringCrc));
+        ScreenWorker worker = new ScreenWorker(rig.Gateway, rig.H.ScreenDrawer(), rig.H.Frames, Harness.Catalog, rig.H.Things, rig.H.Live, rig.H.Clock,
+                                               Options.Create(new ScreensOptions()), NullLogger<ScreenWorker>.Instance);
+        Assert.True(await GatewayRig.Until(async () =>
+        {
+            await worker.Round();
+            return board.FramesTaken == 1;
+        }));
+
+        // Forty seconds on it says something; forty more, and the clock's next minute draws it again: more than a minute
+        // after it came, less than one after it was last heard.
+        rig.H.Clock.Advance(TimeSpan.FromSeconds(40));
+        DateTimeOffset said = rig.H.Clock.UtcNow;
+        board.Set("dht1", "temperature", WireValue.OfFloat(23.5f));
+        Assert.True(await GatewayRig.Until(() => rig.Gateway.Table.ByThing(t.Thing.Id)?.LastHeard >= said));
+        rig.H.Clock.Advance(TimeSpan.FromSeconds(40));
+        Assert.True(await GatewayRig.Until(async () =>
+        {
+            await worker.Round();
+            return board.FramesTaken == 2;
+        }));
+        uint taken = board.FrameOf(1)!.Value.Crc;
+
+        // The same picture drawn for it online, and offline: the board has the online one.
+        DateTimeOffset now = rig.H.Clock.UtcNow;
+        Thing online = (await rig.H.Things.ById(t.Thing.Id))!;
+        online.Heard(now);
+        Thing offline = (await rig.H.Things.ById(t.Thing.Id))!;
+        offline.Left(now);
+        Display oled = Display.Of(Harness.Catalog, online.Wiring).Single(d => d.Device.Id == "oled1");
+        uint onlineCrc = (await rig.H.ScreenDrawer().Draw(online, oled)).Frame.Crc;
+        uint offlineCrc = (await rig.H.ScreenDrawer().Draw(offline, oled)).Frame.Crc;
+        Assert.NotEqual(onlineCrc, offlineCrc);
+        Assert.Equal(onlineCrc, taken);
     }
 }

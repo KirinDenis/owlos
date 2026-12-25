@@ -143,7 +143,9 @@ runs. 40 bytes at most.
 
 The server refuses a HELLO whose `(boot, hello)` is not greater than the last
 one it accepted from this controller (ERROR 4): a copied HELLO cannot end a
-live session.
+live session. So `hello` counts on for the whole boot: a controller whose
+WiFi went and came back goes on from its last count, and only a new boot
+starts again at 1.
 
 ### WELCOME (2) - the server opens the session
 
@@ -171,6 +173,7 @@ u32     acked    the seq of the packet acknowledged
 | START | `u8 status`: 0 send it, 1 I have it already, 2 too big for me, 3 busy. |
 | DATA | `u8 transfer`, `u16 next`: the chunk expected next; every one before it has come. |
 | DONE | `u8 result`: 0 kept, 1 CRC mismatch, 2 could not use it, 3 not signed by the key it takes (a firmware, section 12). |
+| PING | `u64 time`: the server's clock, Unix ms, as WELCOME's. The controller's clock follows it: from WELCOME's alone it drifts about a minute a month. A controller takes the PING's ACK without it too. |
 | any other | nothing |
 
 ### PING (64) - the controller is here
@@ -212,12 +215,17 @@ The entries are numbered from 0 across the parts, in order: at most 128
 values. The CRC32 of a declaration is the CRC32 of all its entries' bytes,
 part after part. A controller declares after a WELCOME that asks it, and
 again whenever its values change (a device added, a driver started); it does
-not report before its declaration is acknowledged.
+not report before its declaration is acknowledged. A part 0 starts a
+declaration: the server lets go of the parts it has, unless it is the very
+part 0 it has (a part sent again). When its values change while a report
+goes in parts, the controller lets the rest of it go and declares first:
+numbered by the new values, the server would take them for the old ones.
 
 Every device of the wiring has a value `state` (text): `ok`, `starting`,
 `warming_up` (it reads, and its numbers still settle: a CCS811's first 20
 minutes), `no_answer` (the sensor does not answer), `bad_pins`,
-`unknown_driver`.
+`unknown_driver`, `bad_size` (a display whose width or height is not one its
+panel has: it is left dark).
 
 A colour (the `color` of a WS2812) is text: `#` and six hex digits, red,
 green, blue (`#ff8800`); the panel sends it in small letters.
@@ -237,6 +245,13 @@ The ACK carries the open wishes.
 
 The same body as REPORT, from the server: the values a person wants. The
 controller carries them out and reports the result.
+
+A wish is numbered by the declaration the server has. A controller whose
+values changed since (a new wiring) carries out none of a SET, nor of a
+REPORT's ACK, and still acknowledges it: by those numbers a wish would land
+on another device. The server keeps a wish until it is reported done, so the
+ACK of the first REPORT after the new declaration carries it again; one
+waiting in the server goes by its device and name into the new numbers.
 
 ### CONFIG (128)
 
@@ -273,16 +288,23 @@ DONE:   u8 transfer
 ```
 u8      code
 str8    text     a short word for a person; may be empty
+u8[16]  nonce    PLAIN and in answer to a HELLO only: that HELLO's board_nonce
 ```
 
 Outside a session an ERROR is PLAIN (session 0, no tag), and never larger
-than the packet it answers.
+than the packet it answers. Anyone on the way can make a plain packet, so a
+controller believes a plain ERROR only while it says HELLO, and only when it
+says back the `board_nonce` of the last HELLO it sent: a made-up one cannot
+send it away for an hour. ERROR 8 is believed without one - a restarted
+server cannot seal it, nor know the HELLO it answers - and costs one HELLO.
+Its `text` goes to the controller's log with its control signs made `?`.
+In a session an ERROR is sealed, as every packet there.
 
 | Code | Meaning | The controller then |
 |---|---|---|
 | 1 | No controller with that id. | Shows "not known to the server" and tries again in minutes. |
 | 2 | The seal does not open: a wrong secret. | Shows "wrong key: set the new setup line". |
-| 3 | Refused: the owner's account is blocked or gone. | Tries again in an hour. |
+| 3 | Refused: the owner's account is blocked or gone (in a session too, when the owner is blocked: the session ends). | Tries again in an hour. |
 | 4 | An old HELLO. | Counts `hello` on and says HELLO again. |
 | 5 | The server is busy. | Tries again in a minute. |
 | 6 | That version is not spoken. | Shows it; needs a new firmware. |
@@ -591,8 +613,14 @@ a firmware its server signed.
 
   ```
   u8[65]  key        the server's firmware key: 0x04, X, Y
-  u8[64]  signature  ECDSA P-256 with SHA-256 over all the transfer's bytes: r, then s
+  u8[64]  signature  ECDSA P-256 over the digest below: r, then s
   ```
+
+  The digest is a SHA-256 of 62 bytes: the 14 ASCII letters `OWLOS firmware`,
+  the controller's 16-byte id as HELLO carries it, and the SHA-256 of all the
+  transfer's bytes. A firmware is signed for one controller: on any other its
+  signature does not hold, so a firmware sent to one board cannot be replayed
+  to another.
 
   The controller answers 2 when it takes no firmware, when the key's
   fingerprint is not its signer, or when the firmware is bigger than its slot;
@@ -600,10 +628,18 @@ a firmware its server signed.
 - **DATA** is written to the slot as it comes, and hashed on the way; nothing
   is held in memory.
 - **DONE**: 0 when the bytes are whole (the CRC), the signature holds for them
-  under that key, and the chip's loader takes them as an app for this chip:
-  the slot is set to start next, and the controller restarts into it once the
-  ACK is sent. 1 a CRC mismatch; 2 not an app it can run; 3 the signature does
-  not hold. With anything but 0 the slot it runs from stays the one that starts.
+  under that key, the chip's loader takes them as an app for this chip, and
+  the app is no older than the firmware it runs: the slot is set to start next,
+  and the controller restarts into it once the ACK is sent. 1 a CRC mismatch;
+  2 not an app it can run; 3 the signature does not hold; 4 an older firmware.
+  With anything but 0 the slot it runs from stays the one that starts.
+- **Older.** The version is the one the app's own header names
+  (esp_app_desc_t, as `0.1.0+3fa2c1d09e8b`), compared with the one the
+  controller runs by its numbers before a `+` or a `-`, one by one: 0.9.0 is
+  older than 0.10.0, and two builds of the same OWLOS are neither, so a build
+  of the same version always goes. An older OWLOS goes to a board over USB,
+  never over the air; the server does not send one (409 conflict, why), and a
+  board refuses one if it comes.
 - **On trial.** A new firmware runs on trial until it opens a session with its
   server - a WELCOME - and then it stays. If 5 minutes pass first, or it
   restarts before (it crashed, the power went), the controller goes back to the

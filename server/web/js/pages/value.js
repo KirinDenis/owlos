@@ -38,6 +38,7 @@ let from = new Date();
 let to = new Date();
 let tableShown = false;
 let againTimer = 0;
+let seriesAsked = 0;                                   // the latest history asked for: an answer to an older one is not drawn
 const view = {};
 
 await shell("controllers", "A value");
@@ -159,21 +160,30 @@ function drawHead() {
 
 async function loadSeries() {
   clearTimeout(againTimer);
+  const mine = ++seriesAsked;
+  const asked = span;
   try {
-    const list = await api.get(`/api/things/${thingId}/series?hours=${span.hours}&points=${span.points}` +
+    const list = await api.get(`/api/things/${thingId}/series?hours=${asked.hours}&points=${asked.points}` +
       `&driver=${encodeURIComponent(driver)}&name=${encodeURIComponent(name)}`);
+    if (mine !== seriesAsked) {
+      return;                                          // another span was chosen meanwhile: its answer draws
+    }
+
     to = new Date();
-    from = new Date(to.getTime() - span.hours * 3600000);
+    from = new Date(to.getTime() - asked.hours * 3600000);
     series = list[0] || null;
     drawHistory();
   } catch (e) {
-    if (e instanceof ApiError && e.status === 401) {
+    if (mine !== seriesAsked || (e instanceof ApiError && e.status === 401)) {
       return;
     }
 
     fill(view.graph, h("div", { class: "alert alert-warning" }, e.message));
   } finally {
-    againTimer = setTimeout(loadSeries, span.again * 1000);
+    // one timer: the latest request's, never also an older one's
+    if (mine === seriesAsked) {
+      againTimer = setTimeout(loadSeries, asked.again * 1000);
+    }
   }
 }
 

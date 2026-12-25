@@ -4,7 +4,7 @@ using Owlos.Domain;
 
 namespace Owlos.Infrastructure.Data;
 
-/// <summary>Blocks of addresses and accounts. An ended block stays: the next block of the same target is longer.</summary>
+/// <summary>Blocks of addresses and accounts. An ended block stays for Guard:MemoryDays: the next block of the same target is longer.</summary>
 public sealed class EfBans : IBans
 {
     private readonly IDbContextFactory<OwlosDb> _factory;
@@ -50,6 +50,12 @@ public sealed class EfBans : IBans
         }
 
         return await db.Bans.AsNoTracking().FirstOrDefaultAsync(b => b.Id == id);
+    }
+
+    public async Task<int> RemoveEnded(DateTimeOffset cut, DateTimeOffset now)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        return await db.Bans.Where(b => b.Created < cut && (b.Lifted != null || (b.Until != null && b.Until <= now))).ExecuteDeleteAsync();
     }
 
     public async Task<int> LiftAllOf(BanKind kind, string target, DateTimeOffset now)

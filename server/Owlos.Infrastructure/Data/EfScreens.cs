@@ -14,6 +14,12 @@ public sealed class EfScreens : IScreens
         _factory = factory;
     }
 
+    public async Task<int> Showing(Guid dashboardId)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        return await db.Screens.CountAsync(s => s.DashboardId == dashboardId);
+    }
+
     public async Task<IReadOnlyList<Screen>> Of(Guid thingId)
     {
         await using OwlosDb db = await _factory.CreateDbContextAsync();

@@ -66,13 +66,27 @@ export function signIn() {
   location.assign("/account.html?back=" + encodeURIComponent(back));
 }
 
-/** A path of this site to come back to, or the first page: never another site's address. */
+/**
+ * A path of this site to come back to, or the first page: never another site's address. Read as the browser reads it - it drops a
+ * tab or a line break and takes a backslash for a slash, so "/<TAB>/x" and "/\x" are "//x", another site.
+ */
 export function backPath(raw) {
-  if (typeof raw === "string" && raw.startsWith("/") && !raw.startsWith("//") && !raw.includes("\\")) {
-    return raw;
+  if (typeof raw !== "string" || !raw.startsWith("/")) {
+    return "/";
   }
 
-  return "/";
+  let url;
+  try {
+    url = new URL(raw, location.origin);
+  } catch {
+    return "/";
+  }
+
+  if (url.origin !== location.origin) {
+    return "/";
+  }
+
+  return url.pathname + url.search + url.hash;
 }
 
 /** Who is signed in, or null - without going to the sign-in page (the sign-in page itself asks this). */

@@ -59,7 +59,7 @@ typedef struct {
     /** Its next bytes, in order: false when the slot would not take them. */
     bool (*firmware_write)(void *ctx, const uint8_t *bytes, size_t len);
     /**
-     * Its end. keep - the bytes are whole and its signature holds: the slot is set to start next,
+     * Its end. keep - the bytes are whole, its signature holds and it is no older than the one it runs: the slot is set to start next,
      * OWL_DONE_KEPT once it is, else OWL_DONE_UNUSABLE (not an app for this chip). !keep: the slot is let go.
      */
     uint8_t (*firmware_end)(void *ctx, bool keep);
@@ -125,7 +125,7 @@ typedef struct {
     uint64_t next_report;
     uint64_t last_report;
     bool reported;              // a report went in this session
-    uint64_t server_ms;         // the server's clock (Unix ms) as its WELCOME said it
+    uint64_t server_ms;         // the server's clock (Unix ms) as its WELCOME, then each PING's ACK, said it
     uint64_t server_ms_at;      // ... at this now
 
     // the one message waiting for its ACK
@@ -154,6 +154,7 @@ typedef struct {
     uint8_t *tr_bytes;          // a wiring's or a screen's bytes, or a frame's work memory; a firmware's go to its slot
     uint8_t tr_key[OWL_PUBLIC_KEY];         // a firmware's: the key its START names, and its signature
     uint8_t tr_signature[OWL_SIGNATURE];
+    uint8_t tr_head[OWL_APP_HEAD];          // a firmware's first bytes: the version its app header names
     owl_frame frame;
     bool done_on;
     uint8_t done_transfer;
@@ -183,7 +184,7 @@ typedef struct {
 /** A link that has said nothing yet; then fill who it is and its hooks, and call owl_link_start. */
 void owl_link_init(owl_link *l);
 
-/** HELLO from now on. */
+/** HELLO from now on. The HELLO count goes on from where it was: it starts at 0 only with the boot (owl_link_init). */
 void owl_link_start(owl_link *l, uint64_t now);
 
 /** A datagram from the server (opened in place). */

@@ -357,6 +357,9 @@ public static class PropertyValue
         return text;
     }
 
+    /// <summary>Whether values of the type go into the history: ints, floats and bools (Number).</summary>
+    public static bool IsNumber(PropertyType type) => type == PropertyType.Bool || type == PropertyType.Int || type == PropertyType.Float;
+
     /// <summary>The number of a value for the history: ints and floats as they are, a bool as 1 or 0; null for text.</summary>
     public static double? Number(PropertyType type, string value)
     {

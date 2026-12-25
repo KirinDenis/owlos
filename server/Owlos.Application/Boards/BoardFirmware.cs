@@ -1,5 +1,6 @@
 using System.Globalization;
 using Owlos.Domain;
+using Owlos.Protocol;
 
 namespace Owlos.Application;
 
@@ -19,6 +20,9 @@ public sealed class BoardFirmware
 
     /// <summary>Its DONE was answered "unsigned": the signature did not hold on the controller.</summary>
     public const string Unsigned = "Its signature did not hold on the controller: it was not taken.";
+
+    /// <summary>Its DONE was answered "older": the controller runs a newer OWLOS.</summary>
+    public const string Older = "The controller would not take it: it is an older OWLOS than the one it runs. An older one goes to it over USB.";
 
     private readonly Accounts _accounts;
     private readonly IFirmwareUpdates _updates;
@@ -66,6 +70,13 @@ public sealed class BoardFirmware
             return null;
         }
 
+        if (FirmwareSignature.Older(u.Version, t.Firmware))
+        {
+            u.Refuse(SendFirmware.Older(t.Firmware).Message, now);   // a newer one went to it over USB since
+            await Keep(u, now);
+            return null;
+        }
+
         FirmwareBuild? b = await _builds.ById(u.BuildId);
         byte[]? bytes = b is null ? null : await _builder.Read(b.Key, FirmwareBuild.AppFile);
         if (bytes is null)
@@ -75,7 +86,7 @@ public sealed class BoardFirmware
             return null;
         }
 
-        return new FirmwareOut(u, bytes, _signer.PublicKey, _signer.Sign(bytes));
+        return new FirmwareOut(u, bytes, _signer.PublicKey, _signer.Sign(bytes, t.Id));
     }
 
     /// <summary>Kept as the session left it, and the panel told.</summary>

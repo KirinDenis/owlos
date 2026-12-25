@@ -275,6 +275,67 @@ void owl_signer_text(const uint8_t signer[OWL_SIGNER], char out[23])
     out[n] = 0;
 }
 
+void owl_firmware_digest(const uint8_t id[OWL_ID], const uint8_t image[32], uint8_t out[32])
+{
+    static const char Words[] = "OWLOS firmware";
+    const size_t words = sizeof Words - 1;
+    uint8_t bytes[sizeof Words - 1 + OWL_ID + 32];
+    memcpy(bytes, Words, words);
+    memcpy(bytes + words, id, OWL_ID);
+    memcpy(bytes + words + OWL_ID, image, 32);
+    owl_port_sha256(bytes, sizeof bytes, out);
+}
+
+bool owl_app_version(const uint8_t head[OWL_APP_HEAD], char out[33])
+{
+    static const uint8_t magic[4] = { 0x32, 0x54, 0xCD, 0xAB };    // esp_app_desc_t's, 0xABCD5432
+    if (head[0] != 0xE9 || memcmp(head + 32, magic, 4) != 0) {
+        return false;
+    }
+    memcpy(out, head + 48, 32);
+    out[32] = 0;
+    return out[0] != 0;
+}
+
+/* the first three numbers of a version, a missing one 0; false when it starts with no number */
+static bool version_numbers(const char *v, uint32_t out[3])
+{
+    out[0] = 0;
+    out[1] = 0;
+    out[2] = 0;
+    if (v == NULL || v[0] < '0' || v[0] > '9') {
+        return false;
+    }
+    for (int i = 0; i < 3 && *v >= '0' && *v <= '9'; i++) {
+        uint32_t n = 0;
+        while (*v >= '0' && *v <= '9') {
+            n = n < 100000000u ? n * 10 + (uint32_t)(*v - '0') : n;    // a number too long stays as it was: no wrap
+            v++;
+        }
+        out[i] = n;
+        if (*v != '.') {
+            break;
+        }
+        v++;
+    }
+    return true;
+}
+
+bool owl_version_older(const char *a, const char *b)
+{
+    uint32_t x[3];
+    uint32_t y[3];
+    if (!version_numbers(a, x) || !version_numbers(b, y)) {
+        return false;
+    }
+    for (int i = 0; i < 3; i++) {
+        if (x[i] != y[i]) {
+            return x[i] < y[i];
+        }
+    }
+    return false;
+}
+
 void owl_id_text(const uint8_t id[OWL_ID], char out[33])
 {
     static const char Digits[] = "0123456789abcdef";

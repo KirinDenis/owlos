@@ -110,21 +110,38 @@ it, the server hashes it), and a leaked database shows none.
 
 - **Register**: e-mail + password + display name. A password of at least 10
   characters, not the e-mail, not one of the commonest. The answer never says
-  whether the e-mail has an account: "check your mail".
+  whether the e-mail has an account: "check your mail". An address gets 5
+  mails a day from the server at most, whatever asks for them (register,
+  recover, change e-mail), so nobody makes the server a stranger's mail
+  cannon; and the verification mail carries no name typed - nothing a
+  stranger wrote reaches an address that has not said yes.
 - **Verify e-mail**: a one-time link (32 random bytes, stored hashed, 24 h).
   Until verified a person can sign in and look around, not enrol a thing.
+  An account never verified goes after `Accounts:UnverifiedDays` (7): the
+  hourly clean-up wipes it as a deletion does, 200 a run at most.
 - **Sign in**: e-mail + password -> the cookie `owl_session` (32 random
   bytes, stored hashed, HttpOnly, Secure behind https, SameSite=Lax, 30 days,
-  sliding). 5 wrong passwords for an account in 15 minutes lock it for 15
-  minutes, kept in the database (`login_locks`), so a restart forgives nobody.
+  sliding). 5 wrong passwords for an account in 15 minutes from one network
+  (an IPv4 address, an IPv6 /64) lock it for 15 minutes there, so a
+  stranger's guesses lock the stranger out, not the person; 50 from
+  everywhere lock it for everyone (a guess spread over many networks). The
+  admin page's sign-in counts apart: wrong passwords on the public one never
+  lock an admin out of it. Kept in the database (`login_locks`), so a
+  restart forgives nobody.
 - **Recover**: the same answer whatever the e-mail; a one-time link for 30
   minutes; using it ends every session of the account.
 - **Change password, change e-mail** (verified again), **sign out**, **sign
   out everywhere**, **my sessions** (device, last used, end one).
-- **My data**: an export as JSON; delete my account (the state deleted, the
-  personal data wiped, the activity anonymised, the things deleted).
+- **My data**: an export as JSON (the account, its sessions and activity, its
+  dashboards, the firmware built for it and sent over the air); delete my
+  account (the state deleted, the personal data wiped, the activity
+  anonymised; the things with their readings, the dashboards, the firmware
+  builds with their logs, and their firmware and screens unless another
+  person's build has the same, and the updates over the air deleted).
 - **Passwords**: PBKDF2-SHA256, 600 000 iterations, a 16-byte salt, stored
-  with their parameters so they can be raised later.
+  with their parameters so they can be raised later. Half the processor's
+  cores hash at once at most and the rest wait their turn, so a flood of
+  sign-ins never takes every core from the server.
 - **Another way in later** (Google): an `identities` table (provider,
   subject); nothing in the user table depends on how a person signs in.
 - **Mail**: `Mail:Mode=log` writes each mail to `data\mail`; `smtp` sends
@@ -135,15 +152,18 @@ it, the server hashes it), and a leaked database shows none.
 What an application can do is done here; a flood that fills the line is the
 network's job (a proxy in front, the provider's filters).
 
-- **Rate limits** per client address: every request (a board's reports too),
+- **Rate limits** per client network (an IPv4 address, an IPv6 /64: one
+  machine has a whole /64 to hop through): every request (a board's reports too),
   stricter for `/api/auth/*`, `/api/me*`, `/api/things*`, `/admin/api/*`,
   strictest for sign-in, register, verify, recover, reset and delete.
-- **The IP guard**: every bad sign is points against an address - a wrong
-  password, a rate-limit hit, a malformed request, a request too big, a
-  scanner's path or tool, a 404 flood, another site's Origin. 20 points in 10
-  minutes block the address for 15 minutes, then 1 hour, then 24 hours, kept
-  in the database. An allow-list is never blocked, and the machine itself
-  (127.0.0.0/8, ::1) is always on it. The block lands in memory at once; its
+- **The IP guard**: every bad sign is points against a network (as the rate
+  limits count them) - a wrong password, a rate-limit hit, a malformed
+  request, a request too big, a scanner's path or tool, a 404 flood, another
+  site's Origin. 20 points in 10 minutes block the network for 15 minutes,
+  then 1 hour, then 24 hours, kept in the database; a block that ended is
+  forgotten after `Guard:MemoryDays` (30). An allow-list is never blocked,
+  and the machine itself (127.0.0.0/8, ::1) is always on it; the admin cannot
+  block the network they come from. The block lands in memory at once; its
   row is written after the request, unwaited for.
 - **Never punished**: a 404 the site's own page asked for, the files browsers
   ask for by themselves (`/favicon.ico`, `/robots.txt`, ...), and **everything
@@ -168,11 +188,16 @@ network's job (a proxy in front, the provider's filters).
 - **CSRF**: SameSite=Lax cookies + an Origin check on every state-changing
   request that carries an Origin (a board sends none).
 - **Client address**: from the connection, or from X-Forwarded-For only when
-  the request comes from a proxy in `Net:Proxies`.
+  the request comes from a proxy: the machine itself (127.0.0.0/8, ::1)
+  always, so a proxy on the same machine needs no setting, and the ones in
+  `Net:Proxies`. A request from a private address that is not one and sends
+  X-Forwarded-For is said once in the log: a proxy in front that the list
+  lacks, whose clients all look like one.
 - **Secrets** are never in a file of the repository: user-secrets in
   development, environment variables on a server.
 - **Privacy**: activity keeps an address for `Privacy:KeepDays` (30), then
-  erases it; last_seen is written at most once a minute.
+  erases it, and is itself kept `Privacy:KeepActivityDays` (365); last_seen
+  is written at most once a minute.
 - **Firmware over the air**: a controller takes one only when this server's
   firmware key signed it (section 6, ../docs/PROTOCOL.md 12). The key is made
   from the pepper and lives in memory only; no build sees it. A board learns
@@ -196,7 +221,8 @@ prints its password and TOTP secret once, to that console only.
 
 What it offers: users (list and search - a whole typed address, a name, a
 state - never an address shown), a user's card (sessions, activity), block
-and unblock (a blocked person's boards are refused too), end sessions, mark
+and unblock (a blocked person's boards are refused too: those online are
+told ERROR 3 and their sessions end at once), end sessions, mark
 verified, delete; statistics (users, things online, properties, registrations
 and sign-ins per day); protection (blocks, lift, block by hand, the guard's
 counters and journal); admins (make, remove, with TOTP); who is in the admin
@@ -263,6 +289,11 @@ GET    /api/catalog                                       -> the chips (every pi
 GET    /api/live                                          -> server-sent events: values, online, offline, wishes, wirings, displays, builds, updates
 ```
 
+A person has 8 live streams at most. The panel's page holds one only while
+it is seen: a page hidden for a minute lets it go and reads its data again
+once it is seen (`web/js/live.js`), so pages put away hold no connection -
+over plain http a browser has six for a server.
+
 A thing: `{id, name, board, firmware, chip, created, lastSeen, online,
 hasKey, devices, wiringOnBoard, lastReset, rssi, problems}`; online when
 heard from within `Things:OnlineSeconds` (60), offline at once after its
@@ -277,8 +308,8 @@ options, chosen in the panel from the catalog (`../catalog`: the chips with
 every pin, the drivers with their pins, options and values). It is kept only
 when every device fits the chip - each problem is named at its device - and
 the controller takes it by a transfer (../docs/PROTOCOL.md 6): one firmware,
-whatever is wired. A board OWLOS knows (`catalog/boards.json`, the OWLOS Air
-Quality) is a wiring written once: the panel sends its devices as the wiring
+whatever is wired. A board OWLOS knows (`catalog/boards.json`: the OWLOS Air
+Quality, LCDWIKI's E32R35T) is a wiring written once: the panel sends its devices as the wiring
 of a new controller, and the server checks every board at its start, so a
 board that does not fit its chip stops the start as a broken catalog does.
 
@@ -291,7 +322,11 @@ controller behind another (over ESP-NOW) has its packets FORWARDed, sealed
 with its own key; an Arduino on a controller's UART is part of that
 controller's wiring (PROTOCOL.md 9). Each stretch online is kept as a link -
 how it ended (a goodbye, a restart, silence), its signal, where it was - for
-`Boards:KeepLinksDays` (365).
+`Boards:KeepLinksDays` (365). What comes outside a session - a HELLO, a
+packet of a session the server does not know - is answered within a budget
+a network (`Boards:PacketsPerSecond` (200), `Boards:HellosPerMinute` (60));
+a session's own packets open with its key and are never counted, so a flood
+from a board's own address - its home's - does not cut the board off.
 
 **A board over HTTP**, the first way, stays for a board that cannot speak UDP; the
 secret of its setup line is its token:
@@ -328,8 +363,10 @@ Authorization: Bearer <the thing's token>
   anything: it sets what the answer says, and reports again.
 - **The history**: the numbers (int, float, bool as 1 / 0; not text) go into
   `readings`, one a property every `Things:ReadingEverySeconds` (60) at most,
-  however often the board reports; kept `Things:KeepReadingsDays` (90), then
-  the hourly clean-up erases them. A graph asks 1 to 2160 hours and gets the
+  however often the board reports, and `Things:ReadingsPerDay` (30 000) a
+  thing at most: one of more numbers than a day holds at that pace keeps
+  each less often - never none. Kept `Things:KeepReadingsDays` (90), then
+  the hourly clean-up erases them, 10 000 at a time. A graph asks 1 to 2160 hours and gets the
   newest `Things:MaxReadings` (5000), oldest first.
 - **The token**: 32 random bytes (base64url, 43 characters), shown once at
   enrolment or renewal; only its SHA-256 is kept. A board's refusals: 401
@@ -416,7 +453,9 @@ the panel hands it to the board over USB with the setup line, or once it has
 written a build. A board says it in every HELLO, and `air` is whether it is
 this server's. A build goes only to my own controller (404 else) that is
 online, of the build's chip, given this server's signer and running another
-firmware, with none on its way to it already - 409 `conflict` with why, else.
+firmware, no newer OWLOS than the build's, with none on its way to it already -
+409 `conflict` with why, else. Each is signed for its controller alone, and a
+board takes no older OWLOS over the air (../docs/PROTOCOL.md 12).
 An update: `{id, build, thing, version, from, state, size, sent, words,
 created, started, finished}` - `state` one of `waiting` (for the controller's
 session, 10 minutes at most), `sending`, `written` (the controller has it
@@ -450,7 +489,8 @@ that screen, as values: the other controllers' values on it when they change
 `Screens:GraphEveryMinutes` (8.3). When the display's dashboard is laid out again, the firmware's layout is
 an older one: `rebuild` is true and the server draws it (`drawnBy` `server`)
 until the controller is built again. A screen of more than 24 tiles cannot be
-built (413 `too_big`); `build.h` of a controller with no display is 404.
+built (413 `too_big`), and no display is given one (400 `bad_dashboard`, also
+when a dashboard a display shows would grow past 24); `build.h` of a controller with no display is 404.
 
 The panel draws a screen that its controller draws itself with the same C,
 built to WebAssembly: the screen's twin (../docs/ARCHITECTURE.md 11.3,
@@ -532,6 +572,10 @@ PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`
   `libowlscreen.so` by `native/build.sh` with `cc` on Linux - whenever one of
   their C files is newer than the library, and puts it beside every program
   that draws. So a server build needs a C compiler besides the .NET 9 SDK.
+  The library is for the system the server is built for and is built on it
+  (native/README.md): the server is published on the machine it runs on,
+  `dotnet publish -r linux-arm64` on an ARM Linux one; on Windows a publish
+  for Linux stops and says so.
 - **RUN.BAT** starts the database, then the server in Development on 8845
   (`RUN.BAT 8846`: on 8846), the controllers' UDP on the same number, with
   the pages of `web\` and its files in `data\`, and the repository's
@@ -548,8 +592,20 @@ PostgreSQL through Entity Framework Core 9 (Npgsql), `Owlos.Infrastructure/Data`
   `Firmware:Work` (empty: `data\firmware\`): a build folder per chip,
   kept between builds (the first build of a chip compiles ESP-IDF, minutes;
   the next ones what changed), the screens of each key, every finished build
-  by its key, and the logs. Settings without `Firmware:Sources`: the panel
-  says the server builds no firmware.
+  by its key, and the logs. A finished build, its screens and its log go
+  once no build has started or taken it for `Firmware:KeepDays` (30) -
+  unless it is going over the air to a controller, which may be offline for
+  longer; building it again later compiles it again. A log that cannot be
+  written (a full disk) loses its lines, and the server goes on. Settings
+  without `Firmware:Sources`: the panel says the server builds no firmware.
+- **A build runs as the server's account**, what the firmware's sources and
+  ESP-IDF say. So on Linux the server makes itself not dumpable at its
+  start: its `/proc/<pid>/environ` and memory are root's, and no process of
+  its account reads its settings or keys there. The .NET diagnostics socket
+  is the other way in, closed from outside only: run the server with
+  `DOTNET_EnableDiagnostics=0` in its service - the start report warns when
+  it builds firmware and the socket is open. And give the server an account
+  of its own that runs nothing else.
 - **Unit tests** (`tests/Owlos.Tests`): every use case with the ports in
   memory and a clock that moves when told - accounts, lockout, the guard,
   the admin, things, reports, wishes, the history, the clean-up, wirings and

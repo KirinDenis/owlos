@@ -96,6 +96,10 @@ public sealed class AccountsOptions
 
     /// <summary>A secret: base64 of 32+ random bytes. Required. Back it up apart from the database.</summary>
     public string Pepper { get; set; } = "";
+
+    /// <summary>An account whose address was never confirmed is deleted this many days after it was made.</summary>
+    [Range(1, 365)]
+    public int UnverifiedDays { get; set; } = 7;
 }
 
 public sealed class AccountsOptionsCheck : IValidateOptions<AccountsOptions>
@@ -155,8 +159,13 @@ public sealed class AdminOptionsCheck : IValidateOptions<AdminOptions>
 /// <summary>Privacy: how long an address stays in the activity log.</summary>
 public sealed class PrivacyOptions
 {
+    /// <summary>Addresses in the activity are erased after this many days.</summary>
     [Range(1, 3650)]
     public int KeepDays { get; set; } = 30;
+
+    /// <summary>The activity itself (sign-ins, changes) is erased after this many days.</summary>
+    [Range(1, 36_500)]
+    public int KeepActivityDays { get; set; } = 365;
 }
 
 /// <summary>
@@ -217,10 +226,10 @@ public sealed class GuardOptionsCheck : IValidateOptions<GuardOptions>
 /// <summary>Net: the proxies in front of the server.</summary>
 public sealed class NetOptions
 {
-    /// <summary>Proxies whose X-Forwarded-For is believed.</summary>
+    /// <summary>Proxies whose X-Forwarded-For is believed, besides the machine itself (127.0.0.0/8 and ::1 always are).</summary>
     public string[] Proxies { get; set; } = [];
 
-    public AddressList ProxyList() => new AddressList(string.Join(",", Proxies));
+    public AddressList ProxyList() => new AddressList(string.Join(",", new[] { "127.0.0.0/8", "::1" }.Concat(Proxies)));
 }
 
 public sealed class NetOptionsCheck : IValidateOptions<NetOptions>
@@ -262,6 +271,10 @@ public sealed class ThingsOptions
     [Range(1, 86_400)]
     public int ReadingEverySeconds { get; set; } = 60;
 
+    /// <summary>The readings one thing keeps in a day at most: a thing of more numbers than fit at ReadingEverySeconds keeps each less often, never none.</summary>
+    [Range(1440, 10_000_000)]
+    public int ReadingsPerDay { get; set; } = 30_000;
+
     /// <summary>The history of numbers (readings) is erased after this many days.</summary>
     [Range(1, 3650)]
     public int KeepReadingsDays { get; set; } = 90;
@@ -273,6 +286,13 @@ public sealed class ThingsOptions
     public TimeSpan Online => TimeSpan.FromSeconds(OnlineSeconds);
 
     public TimeSpan ReadingEvery => TimeSpan.FromSeconds(ReadingEverySeconds);
+
+    /// <summary>How often a thing of this many numbers keeps a reading of each: ReadingEvery, or less often when they would not fit in ReadingsPerDay.</summary>
+    public TimeSpan ReadingEveryFor(int numbers)
+    {
+        TimeSpan fit = TimeSpan.FromDays(1) * numbers / ReadingsPerDay;
+        return fit > ReadingEvery ? fit : ReadingEvery;
+    }
 }
 
 /// <summary>

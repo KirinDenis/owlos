@@ -24,12 +24,28 @@
   </ItemGroup>
 
   <!-- owlscreen, built from the firmware's C when a file of it changed: BUILD.BAT with Visual Studio's compiler
-       on Windows, build.sh with the system's on Linux and macOS. It goes beside every program that draws. -->
+       on Windows, build.sh with the system's on Linux and macOS. It goes beside every program that draws.
+       It is for the system the server is built for - its RuntimeIdentifier (dotnet publish -r linux-arm64),
+       else this machine - each in a folder of its own, and it is built on that system: on another the build
+       stops and says so, never a library for the wrong one (native/README.md). -->
   <PropertyGroup>
     <OwlNative>$(MSBuildThisFileDirectory)..\native\</OwlNative>
-    <OwlNativeLib Condition="$([MSBuild]::IsOSPlatform('Windows'))">$(OwlNative)build\owlscreen.dll</OwlNativeLib>
-    <OwlNativeLib Condition="$([MSBuild]::IsOSPlatform('Linux'))">$(OwlNative)build\libowlscreen.so</OwlNativeLib>
-    <OwlNativeLib Condition="$([MSBuild]::IsOSPlatform('OSX'))">$(OwlNative)build\libowlscreen.dylib</OwlNativeLib>
+    <OwlHostOs Condition="$([MSBuild]::IsOSPlatform('Windows'))">win</OwlHostOs>
+    <OwlHostOs Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux</OwlHostOs>
+    <OwlHostOs Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</OwlHostOs>
+    <OwlHostArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</OwlHostArch>
+    <OwlHostArch>$(OwlHostArch.ToLowerInvariant())</OwlHostArch>
+    <OwlOs>$(OwlHostOs)</OwlOs>
+    <OwlArch>$(OwlHostArch)</OwlArch>
+    <OwlOs Condition="'$(RuntimeIdentifier)' != ''">other</OwlOs>
+    <OwlOs Condition="'$(RuntimeIdentifier)' != '' And $(RuntimeIdentifier.StartsWith('win'))">win</OwlOs>
+    <OwlOs Condition="'$(RuntimeIdentifier)' != '' And $(RuntimeIdentifier.StartsWith('linux'))">linux</OwlOs>
+    <OwlOs Condition="'$(RuntimeIdentifier)' != '' And $(RuntimeIdentifier.StartsWith('osx'))">osx</OwlOs>
+    <OwlArch Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier.Substring($([MSBuild]::Add($(RuntimeIdentifier.LastIndexOf('-')), 1))))</OwlArch>
+    <OwlNativeDir>$(OwlNative)build\$(OwlOs)-$(OwlArch)\</OwlNativeDir>
+    <OwlNativeLib Condition="'$(OwlOs)' == 'win'">$(OwlNativeDir)owlscreen.dll</OwlNativeLib>
+    <OwlNativeLib Condition="'$(OwlOs)' == 'linux'">$(OwlNativeDir)libowlscreen.so</OwlNativeLib>
+    <OwlNativeLib Condition="'$(OwlOs)' == 'osx'">$(OwlNativeDir)libowlscreen.dylib</OwlNativeLib>
   </PropertyGroup>
 
   <ItemGroup>
@@ -39,9 +55,20 @@
     <None Include="$(OwlNativeLib)" Link="$([System.IO.Path]::GetFileName('$(OwlNativeLib)'))" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
+  <!-- a library for another system is built on that one; for another processor on Linux or macOS, here only with CC set to a C compiler for it -->
+  <Target Name="OwlScreenFits" BeforeTargets="OwlScreenNative">
+    <Error Condition="'$(OwlOs)' == 'other'" Text="owlscreen is built for Windows, Linux and macOS, not for $(RuntimeIdentifier)." />
+    <Error Condition="'$(OwlOs)' != 'other' And '$(OwlOs)' != '$(OwlHostOs)'"
+           Text="owlscreen for $(RuntimeIdentifier) is built on $(OwlOs) itself, not here on $(OwlHostOs): build or publish the server there (server/native/README.md)." />
+    <Error Condition="'$(OwlOs)' == 'win' And '$(OwlHostOs)' == 'win' And '$(OwlArch)' != 'x64'"
+           Text="owlscreen on Windows is built for x64 only (BUILD.BAT, with Visual Studio's x64 tools), not for $(OwlArch)." />
+    <Error Condition="'$(OwlOs)' != 'win' And '$(OwlOs)' == '$(OwlHostOs)' And '$(OwlArch)' != '$(OwlHostArch)' And '$(CC)' == ''"
+           Text="owlscreen for $(OwlOs)-$(OwlArch) is built on an $(OwlArch) machine, or here with CC set to a C compiler for $(OwlArch) (server/native/README.md)." />
+  </Target>
+
   <Target Name="OwlScreenNative" BeforeTargets="BeforeBuild" Inputs="@(OwlNativeSource)" Outputs="$(OwlNativeLib)">
-    <Exec Condition="$([MSBuild]::IsOSPlatform('Windows'))" Command="&quot;$(OwlNative)BUILD.BAT&quot;" />
-    <Exec Condition="!$([MSBuild]::IsOSPlatform('Windows'))" Command="sh &quot;$(OwlNative)build.sh&quot;" />
+    <Exec Condition="'$(OwlOs)' == 'win'" Command="&quot;$(OwlNative)BUILD.BAT&quot; &quot;$(OwlNativeLib)&quot;" />
+    <Exec Condition="'$(OwlOs)' != 'win'" Command="sh &quot;$(OwlNative)build.sh&quot; &quot;$(OwlNativeLib)&quot;" />
   </Target>
 
 </Project>

@@ -22,6 +22,8 @@ public sealed class GatewayRig : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly List<BoardClient> _boards = new();
     private readonly List<Task> _runs = new();
+    private int _hellosPerMinute = 60;
+    private int _packetsPerSecond = 200;
 
     private GatewayRig(Harness h)
     {
@@ -33,11 +35,12 @@ public sealed class GatewayRig : IAsyncDisposable
     public Authed Me { get; private set; } = null!;
     public int Port => Gateway.Port;
 
-    public static async Task<GatewayRig> Start(int onlineSeconds = 60)
+    /// <summary>A rig; hellosPerMinute and packetsPerSecond: what one address may send outside a session (BoardsOptions), the clock at the start of one.</summary>
+    public static async Task<GatewayRig> Start(int onlineSeconds = 60, int hellosPerMinute = 60, int packetsPerSecond = 200)
     {
         Harness h = new Harness(things: new ThingsOptions { OnlineSeconds = onlineSeconds, ReportEverySeconds = 2 });
         h.Clock.Run();
-        GatewayRig rig = new GatewayRig(h);
+        GatewayRig rig = new GatewayRig(h) { _hellosPerMinute = hellosPerMinute, _packetsPerSecond = packetsPerSecond };
         (_, string token) = await h.Person();
         rig.Me = await h.Authed(token);
         await rig.StartGateway(0);
@@ -58,7 +61,8 @@ public sealed class GatewayRig : IAsyncDisposable
         BoardParts parts = new BoardParts(H.BoardHello(), new BoardDeclare(H.A), new BoardReport(H.ReportThing()),
                                           new BoardPing(H.ReportThing(), H.Links), new BoardGone(H.A, H.Links), new BoardWiring(H.A),
                                           H.BoardFirmware(), H.Things, H.Frames, Harness.Catalog, H.Live, H.Clock, NullLoggerFactory.Instance);
-        BoardsOptions options = new BoardsOptions { Bind = "127.0.0.1", Port = port, PingSeconds = 1 };
+        BoardsOptions options = new BoardsOptions { Bind = "127.0.0.1", Port = port, PingSeconds = 1, HellosPerMinute = _hellosPerMinute,
+                                                         PacketsPerSecond = _packetsPerSecond };
         Gateway = new UdpGateway(parts, Options.Create(options), H.ThingsOptions, H.Live, H.Links, NullLogger<UdpGateway>.Instance);
         await Gateway.StartAsync(CancellationToken.None);
         await Gateway.Listening.Task.WaitAsync(Wait);

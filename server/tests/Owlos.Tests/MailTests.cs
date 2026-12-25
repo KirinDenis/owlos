@@ -190,7 +190,7 @@ public class MailTests
         await using FakeSmtp smtp = new FakeSmtp();
         ListLogger<SmtpMailer> log = new ListLogger<SmtpMailer>();
         SmtpMailer m = new SmtpMailer(On(smtp.Port), log);
-        await m.Send(Mails.Verify("owner@example.com", "Owner Ünal", "http://site.test/account.html#verify=abc"));
+        await m.Send(Mails.Verify("owner@example.com", "http://site.test/account.html#verify=abc"));
         Assert.True(await smtp.WaitFor(1));
         (string From, List<string> To, string Data) got = smtp.Got[0];
         Assert.Equal("noreply@owlos.test", got.From);

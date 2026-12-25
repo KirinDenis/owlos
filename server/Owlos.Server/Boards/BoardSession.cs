@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using Owlos.Application;
 using Owlos.Domain;
 using Owlos.Protocol;
@@ -19,7 +18,11 @@ namespace Owlos.Server.Boards;
 /// </summary>
 public sealed class BoardSession
 {
-    /// <summary>Items a session may be behind; past it, packets are dropped (the controller sends them again).</summary>
+    /// <summary>
+    /// Packets, ticks and a child's packets going out a session may be behind; past it, they are dropped (the controller sends its
+    /// packets again, and the next tick comes). The news and the end are never dropped: a session behind still hears that its key
+    /// changed or that it must stop.
+    /// </summary>
     public const int Backlog = 256;
 
     /// <summary>A transfer that failed is started again this much later, this many times in a session.</summary>
@@ -32,7 +35,7 @@ public sealed class BoardSession
     private readonly UdpGateway _gateway;
     private readonly BoardParts _parts;
     private readonly ILogger _log;
-    private readonly Channel<SessionItem> _inbox;
+    private readonly SessionInbox _inbox = new(Backlog);
     private readonly Sealer _open;
     private readonly Sealer _seal;
     private readonly ReplayWindow _replay = new();
@@ -87,7 +90,6 @@ public sealed class BoardSession
         _gateway = gateway;
         _parts = parts;
         _log = parts.Logs.CreateLogger<BoardSession>();
-        _inbox = Channel.CreateBounded<SessionItem>(new BoundedChannelOptions(Backlog) { FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true });
         _open = new Sealer(keys.BoardToServer);
         _seal = new Sealer(keys.ServerToBoard);
         Number = number;
@@ -113,8 +115,8 @@ public sealed class BoardSession
 
     private int MaxBody => Mtu - Packets.HeaderSize - Packets.TagSize;
 
-    /// <summary>An item for the loop; false when the session is behind (or over) and the item is dropped.</summary>
-    public bool Post(SessionItem item) => _inbox.Writer.TryWrite(item);
+    /// <summary>An item for the loop; false when it is dropped: a packet or a tick the session is Backlog behind, or any item once it is over.</summary>
+    public bool Post(SessionItem item) => _inbox.Post(item);
 
     /// <summary>WELCOME (seq 1), before the loop starts: the only packet sent from outside it.</summary>
     public void Welcome(byte[] serverNonce, Welcome welcome, DateTimeOffset now)
@@ -140,7 +142,7 @@ public sealed class BoardSession
     {
         try
         {
-            await foreach (SessionItem item in _inbox.Reader.ReadAllAsync(stop))
+            await foreach (SessionItem item in _inbox.ReadAll(stop))
             {
                 try
                 {
@@ -163,7 +165,7 @@ public sealed class BoardSession
         }
         finally
         {
-            _inbox.Writer.TryComplete();
+            _inbox.Close();
             _open.Dispose();
             _seal.Dispose();
         }
@@ -263,7 +265,7 @@ public sealed class BoardSession
 
     private async Task OnPing(PacketHeader h, Ping ping)
     {
-        SendAck(Ack.Of(h.Seq));
+        SendAck(Ack.Clock(h.Seq, Now));
         Result<ReportAnswer> r = await _parts.Ping.Handle(Thing, Link, ping);
         if (!r.Ok)
         {
@@ -316,6 +318,21 @@ public sealed class BoardSession
             SendError(ErrorCode.Refused, "bad declare", bye: true);
             await End(LinkEnd.Dropped);
             return;
+        }
+
+        // The wishes waiting were numbered by the declaration before (a new wiring changes the numbers): each goes into this one by
+        // its device and name, or is let go. A SET still waiting for its ACK goes again with the new numbers - sent again as it
+        // was, it would reach another device.
+        if (_outbox.Type == PacketType.Set)
+        {
+            _outbox.Clear();
+        }
+
+        IReadOnlyList<ValueEntry> waiting = BoardReport.Renumber(_declared, whole, _wishes.Select(w => new ValueEntry(w.Key, w.Value)).ToList());
+        _wishes.Clear();
+        foreach (ValueEntry e in waiting)
+        {
+            _wishes[e.Number] = e.Value;
         }
 
         _declared = whole;
@@ -449,7 +466,12 @@ public sealed class BoardSession
         _log.LogWarning("controller {Thing}: it did not keep the transfer ({Result})", ThingId, result);
         // refused for good: a firmware on any answer but a CRC that did not hold, which goes again; the rest only when unusable
         bool refused = _transfer?.Kind == TransferKind.Firmware ? result != DoneResult.CrcMismatch : result == DoneResult.Unusable;
-        string firmwareWords = result == DoneResult.Unsigned ? BoardFirmware.Unsigned : BoardFirmware.NotAnApp;
+        string firmwareWords = result switch
+        {
+            DoneResult.Unsigned => BoardFirmware.Unsigned,
+            DoneResult.Older => BoardFirmware.Older,
+            _ => BoardFirmware.NotAnApp,
+        };
         if (refused && NotTaken(ScreenFrames.Unusable, firmwareWords, now))
         {
             return;
@@ -834,6 +856,10 @@ public sealed class BoardSession
             case LiveKind.Removed:
                 SendError(ErrorCode.UnknownController, "removed", bye: true);
                 await End(null);
+                break;
+            case LiveKind.Refused:
+                SendError(ErrorCode.Refused, "blocked", bye: true);
+                await End(LinkEnd.Dropped);
                 break;
         }
     }

@@ -1,12 +1,16 @@
 // The live events (GET /api/live, server-sent events): a value changed, a
 // controller went online or offline, a wiring was taken, a dashboard was saved,
 // a build or a firmware sent over the air moved on.
-// One stream per page.
+// One stream per page, while the page is seen: a page hidden for a minute
+// (another tab, a window put away) lets its stream go and takes it again once
+// it is seen. So pages put away hold no connection - over plain http a browser
+// has six for a server, and the server keeps eight streams a person.
 // The server ends each stream after five minutes and the browser comes back by
-// itself; the events of a gap are not sent again, so after one the page is
-// told to read its data again (onAgain).
+// itself; the events of a gap, or of the time a page was put away, are not
+// sent again, so after one the page is told to read its data again (onAgain).
 
 const KINDS = ["value", "online", "offline", "wish", "wiring", "wiring_taken", "key", "removed", "screen", "dashboard", "build", "update"];
+const AWAY_MS = 60000;
 const handlers = new Map();
 const stateHandlers = [];
 const againHandlers = [];
@@ -15,6 +19,8 @@ let source = null;
 let state = "connecting";
 let lost = false;
 let retry = null;
+let wanted = false;   // the page asked for the stream (start)
+let away = null;      // hidden: the timer that lets the stream go
 
 /** A handler for one kind of event; it gets { kind, thing, driver, name, value, at }. */
 export function on(kind, fn) {
@@ -42,10 +48,22 @@ export function onBeat(fn) {
 }
 
 export function start() {
-  if (source) {
+  wanted = true;
+  open();
+}
+
+function open() {
+  if (source || !wanted) {
     return;
   }
 
+  if (document.visibilityState === "hidden") {
+    lost = true;            // it opens once the page is seen, and what came meanwhile is read again then
+    return;
+  }
+
+  clearTimeout(retry);
+  retry = null;
   source = new EventSource("/api/live");
   source.addEventListener("open", () => {
     const again = lost;
@@ -62,7 +80,7 @@ export function start() {
       setState("closed");
       source = null;
       clearTimeout(retry);
-      retry = setTimeout(start, 15000);
+      retry = setTimeout(open, 15000);
     } else {
       setState("lost");
     }
@@ -81,6 +99,29 @@ export function start() {
     });
   }
 }
+
+/** Hidden for a minute: the stream goes, and the page reads its data again once it is seen. */
+function letGo() {
+  away = null;
+  if (!source) {
+    return;
+  }
+
+  source.close();
+  source = null;
+  lost = true;
+  setState("connecting");
+}
+
+document.addEventListener("visibilitychange", () => {
+  clearTimeout(away);
+  away = null;
+  if (document.visibilityState === "hidden") {
+    away = setTimeout(letGo, AWAY_MS);
+  } else {
+    open();
+  }
+});
 
 function setState(next) {
   state = next;

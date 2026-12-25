@@ -65,7 +65,7 @@ public sealed class ChangePassword
     public async Task<Result<Done>> Handle(Authed me, ChangePasswordRequest r, Caller caller)
     {
         User u = me.User;
-        if (u.PasswordHash is null || !_accounts.Hasher.Verify(r.Old ?? "", u.PasswordHash).Ok)
+        if (u.PasswordHash is null || !(await _accounts.Hasher.Verify(r.Old ?? "", u.PasswordHash)).Ok)
         {
             return Fails.WrongPassword;
         }
@@ -75,7 +75,7 @@ public sealed class ChangePassword
             return Fails.Weak(weak);
         }
 
-        u.SetPassword(_accounts.Hasher.Hash(r.New!));
+        u.SetPassword(await _accounts.Hasher.Hash(r.New!));
         await _accounts.Users.Update(u);
         await _accounts.Sessions.RemoveAllOf(u.Id, except: me.Session.Id);
         await _accounts.Log(u.Id, Activity.PasswordChanged, caller);
@@ -104,7 +104,7 @@ public sealed class ChangeEmail
     public async Task<Result<Done>> Handle(Authed me, ChangeEmailRequest r, Caller caller)
     {
         User u = me.User;
-        if (u.PasswordHash is null || !_accounts.Hasher.Verify(r.Password ?? "", u.PasswordHash).Ok)
+        if (u.PasswordHash is null || !(await _accounts.Hasher.Verify(r.Password ?? "", u.PasswordHash)).Ok)
         {
             return Fails.WrongPassword;
         }
@@ -125,7 +125,7 @@ public sealed class ChangeEmail
             return Done.Ok;
         }
 
-        if (await _accounts.Users.ByEmailKey(newKey) is null)
+        if (await _accounts.Users.ByEmailKey(newKey) is null && await _accounts.Throttle.MayMail(newKey))
         {
             string token = await _accounts.IssueToken(u.Id, TokenPurpose.ChangeEmail, newKey);
             await _accounts.Mailer.Send(Mails.ChangeEmail(email, _accounts.Link("verify", token)));
@@ -185,18 +185,28 @@ public sealed class EndSession
 }
 
 public sealed record ExportView(MeView Account, string Email, string EmailKey, DateTimeOffset Created, DateTimeOffset? LastSeen,
-                                IReadOnlyList<SessionView> Sessions, IReadOnlyList<ActivityView> Activity);
+                                IReadOnlyList<SessionView> Sessions, IReadOnlyList<ActivityView> Activity, IReadOnlyList<DashboardView> Dashboards,
+                                IReadOnlyList<BuildView> Builds, IReadOnlyList<UpdateView> Updates);
 
 public sealed record ActivityView(string Kind, DateTimeOffset At, string? Address, string? Detail);
 
-/// <summary>GET /api/me/export: everything the site keeps about me, as JSON (GDPR) - and that the address is not kept.</summary>
+/// <summary>
+/// GET /api/me/export: everything the site keeps about me, as JSON (GDPR) - the account, its sessions and activity, its dashboards,
+/// the firmware built for it and sent over the air - and that the address is not kept.
+/// </summary>
 public sealed class ExportData
 {
     private readonly Accounts _accounts;
+    private readonly IDashboards _dashboards;
+    private readonly IFirmwareBuilds _builds;
+    private readonly IFirmwareUpdates _updates;
 
-    public ExportData(Accounts accounts)
+    public ExportData(Accounts accounts, IDashboards dashboards, IFirmwareBuilds builds, IFirmwareUpdates updates)
     {
         _accounts = accounts;
+        _dashboards = dashboards;
+        _builds = builds;
+        _updates = updates;
     }
 
     public const string EmailNotStored =
@@ -209,9 +219,13 @@ public sealed class ExportData
         List<SessionView> sessions = (await _accounts.Sessions.ListOf(u.Id))
             .Select(s => new SessionView(s.Id, s.Device, s.Created, s.LastUsed, s.Id == me.Session.Id)).ToList();
         List<ActivityView> activity = (await _accounts.Activity.ListOf(u.Id, 10_000)).Select(e => new ActivityView(e.Kind, e.At, e.Address, e.Detail)).ToList();
+        List<DashboardView> dashboards = (await _dashboards.ListOf(u.Id)).Select(DashboardView.Of).ToList();
+        IReadOnlyList<FirmwareBuild> unfinished = await _builds.Unfinished();
+        List<BuildView> builds = (await _builds.OfOwner(u.Id)).Select(b => BuildView.Of(b, unfinished)).ToList();
+        List<UpdateView> updates = (await _updates.OfOwner(u.Id)).Select(UpdateView.Of).ToList();
         await _accounts.Log(u.Id, Activity.Exported, caller);
         return Result<ExportView>.Success(new ExportView(GetMe.View(u), EmailNotStored, Convert.ToHexString(u.EmailKey ?? []).ToLowerInvariant(),
-                                                         u.Created, u.LastSeen, sessions, activity));
+                                                         u.Created, u.LastSeen, sessions, activity, dashboards, builds, updates));
     }
 }
 
@@ -221,16 +235,18 @@ public sealed record DeleteAccountRequest(string? Password);
 public sealed class DeleteAccount
 {
     private readonly Accounts _accounts;
+    private readonly AccountWipe _wipe;
 
-    public DeleteAccount(Accounts accounts)
+    public DeleteAccount(Accounts accounts, AccountWipe wipe)
     {
         _accounts = accounts;
+        _wipe = wipe;
     }
 
     public async Task<Result<Done>> Handle(Authed me, DeleteAccountRequest r, Caller caller)
     {
         User u = me.User;
-        if (u.PasswordHash is null || !_accounts.Hasher.Verify(r.Password ?? "", u.PasswordHash).Ok)
+        if (u.PasswordHash is null || !(await _accounts.Hasher.Verify(r.Password ?? "", u.PasswordHash)).Ok)
         {
             return Fails.WrongPassword;
         }
@@ -240,15 +256,54 @@ public sealed class DeleteAccount
             return Result<Done>.Fail(Errors.Conflict, "An admin account is removed as an admin first, by another admin.");
         }
 
-        await Wipe(_accounts, u);
+        await _wipe.Wipe(u);
         await _accounts.Activity.Add(new ActivityEvent(0, null, Activity.Deleted, _accounts.Now, null, null));
         return Done.Ok;
     }
+}
 
-    /// <summary>The deletion itself - shared with the admin's "delete".</summary>
-    public static async Task Wipe(Accounts a, User u)
+/// <summary>
+/// The deletion itself, the person's own and the admin's "delete": the things with their readings, the dashboards, the firmware
+/// built for the person and sent over the air, the sessions and keys go; the activity is anonymised; the account stays, deleted.
+/// </summary>
+public sealed class AccountWipe
+{
+    private readonly Accounts _accounts;
+    private readonly IDashboards _dashboards;
+    private readonly IFirmwareBuilds _builds;
+    private readonly IFirmwareUpdates _updates;
+    private readonly IFirmwareBuilder _builder;
+
+    public AccountWipe(Accounts accounts, IDashboards dashboards, IFirmwareBuilds builds, IFirmwareUpdates updates, IFirmwareBuilder builder)
     {
+        _accounts = accounts;
+        _dashboards = dashboards;
+        _builds = builds;
+        _updates = updates;
+        _builder = builder;
+    }
+
+    public async Task Wipe(User u)
+    {
+        Accounts a = _accounts;
+        IReadOnlyList<Thing> things = await a.Things.ListOf(u.Id);
         await a.Things.RemoveAllOf(u.Id);
+        foreach (Thing t in things)
+        {
+            // as when one is deleted: a session open now ends at once (ERROR 1), the pictures and caches let go of it
+            a.Live.Publish(new LiveEvent(LiveKind.Removed, u.Id, t.Id, "", "", "", a.Now));
+        }
+
+        await _dashboards.RemoveAllOf(u.Id);
+        await _updates.RemoveAllOf(u.Id);
+        // the firmware built for the person: the rows, the logs, and the firmware and the screens of a key no other build has (the
+        // screens are the person's dashboards, as bytes). One being built now is let finish; what it leaves, the clean-up takes.
+        IReadOnlyList<FirmwareBuild> builds = await _builds.OfOwner(u.Id);
+        await _builds.RemoveAllOf(u.Id);
+        List<string> keys = builds.Select(b => b.Key).Distinct().ToList();
+        IReadOnlySet<string> others = await _builds.KeysNamed(keys);
+        _builder.Wipe(builds.Select(b => b.Id).ToList(), keys.Where(k => !others.Contains(k)).ToList());
+
         await a.Sessions.RemoveAllOf(u.Id);
         await a.Tokens.RemoveAllOf(u.Id);
         await a.AdminSecrets.Remove(u.Id);

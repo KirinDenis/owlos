@@ -15,6 +15,15 @@
           "options": { "width": 480, "height": 320, "rotation": 1, "invert": 0, "bgr": 1, "mhz": 20 } },
         { "id": "boot", "driver": "button", "title": "BOOT button", "pins": { "in": 0 }, "options": { "pull": 1, "invert": 1 } }
       ]
+    },
+    {
+      "id": "e32r35t", "title": "LCDWIKI E32R35T (3.5-inch display)", "chip": "esp32",
+      "about": "An ESP32-32E with a 3.5-inch ST7796 screen on its HSPI pins, its reset tied to the chip's, and its BOOT button. Sunton's 3.5-inch CYD (ESP32-3248S035) has the same screen on the same pins. Its touch (an XPT2046 on the screen's bus), its RGB LED, speaker and microSD slot are not used yet.",
+      "devices": [
+        { "id": "screen", "driver": "st7796", "title": "Screen", "pins": { "sclk": 14, "mosi": 13, "cs": 15, "dc": 2, "bl": 27 },
+          "options": { "width": 480, "height": 320, "rotation": 1, "invert": 0, "bgr": 1, "mhz": 40 } },
+        { "id": "boot", "driver": "button", "title": "BOOT button", "pins": { "in": 0 }, "options": { "pull": 1, "invert": 1 } }
+      ]
     }
   ]
 }

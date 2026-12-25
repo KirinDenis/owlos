@@ -65,6 +65,9 @@ BUILD.BAT esp32 COM5      build, write it to the board on COM5, then show its lo
   0x20000. The flash's mode, speed and size in a board's header are kept.
 - **Over the air**, from the controller's page, once the panel has given the
   board this server's signer over USB (section 6).
+- **An ESP32-S2** is set up through a USB-serial chip on its TX and RX (43,
+  44), the console it has: OWLOS has none on its own USB port (19, 20), and
+  the panel stops and says so when the port it is given is that one.
 - **4 MB of flash** at least (`partitions.csv`): NVS for the WiFi, the setup
   line, the signer and the wiring; two app slots of 1.9 MB - a firmware over
   the air goes into the one the board does not run, so a bad one is never the
@@ -81,7 +84,7 @@ main/
   devices.c     the drivers: sensors, buttons, relays, LEDs, a buzzer, a servo; PWM, RMT, ADC
   sensors.c     DHT11/22, DS18B20, BME280/BMP280, SHT3x, BH1750, CCS811, HDC1080, ADS1015/1115
   i2c_bus.c     I2C on any two pins, set at run time
-  screens.c     the displays: ILI9341, ILI9486, ST7789, GC9A01 on SPI; SSD1306 on I2C
+  screens.c     the displays: ILI9341, ILI9486, ST7789, ST7796, GC9A01 on SPI; SSD1306 on I2C
   built.c       the screens built in: their settings in NVS, each display's picture in strips
 components/owl_proto/
                 the protocol: packets and their seals, the link, the wiring, the values,
@@ -111,7 +114,15 @@ twin/           the panel's twin of a screen a controller draws itself: owl_buil
   board's MQ135, MQ7 and photoresistor are three devices on one converter,
   each asking for its own conversion in turn.
 - A relay starts in its `safe` state, and goes back to it when the server is
-  gone; a display stays dark until its first picture.
+  gone - its session away for a minute, as long as the server takes to count
+  it offline: a server that restarts, or a WiFi that drops for seconds,
+  leaves the relays as they are. A display stays dark until its first
+  picture, and one whose width or height is not one its panel has stays dark
+  and shows `bad_size` (an SSD1306 16 to 128 by 16 to 64, a height of whole
+  rows of 8; the others 16 to 480 each).
+- The WiFi's IP puts a datagram back together from its fragments
+  (`CONFIG_LWIP_IP4_REASSEMBLY`): one of the server's that a link on the way
+  cut in parts still comes.
 - A task that stops answering restarts the board (the task watchdog, 10 s).
 
 ## 4. Memory
@@ -139,7 +150,10 @@ static RAM (9.9 KB), and takes 22.5 KB of heap for one strip while it draws
 
 - Built for all five chips with ESP-IDF 5.5.
 - A firmware over the air: owltest checks the SHA-256 and the signature with
-  the PC's own crypto against what the server's .NET signs; the server's tests
+  the PC's own crypto against what the server's .NET signs, the digest a
+  firmware is signed as for one controller, and on the link one sent as the
+  server sends it - kept where it is no older, refused as older, refused on
+  another controller; the server's tests
   send one to the C# board over UDP (taken, gone back, refused), and the rig
   sends a server build to owlpc, which takes it whole, restarts into it and
   comes back with it (running), and with `--ota-back` comes back with the old
@@ -180,9 +194,13 @@ A controller takes a new firmware from its server by a transfer
   fingerprint is not the signer, or a firmware bigger than the slot, is refused
   there. The bytes go into the app slot the board does not run as they come
   (`esp_ota_write`), hashed on the way; nothing is held in RAM. At the DONE
-  the signature must hold (ECDSA P-256, mbedTLS) and ESP-IDF must take the
-  slot as an app for this chip; then the slot starts next, and the board
-  restarts into it 2 s after its ACK.
+  the signature must hold (ECDSA P-256, mbedTLS) over what it was signed as:
+  "OWLOS firmware", this board's own id and the bytes' SHA-256, so a firmware
+  signed for another controller is not taken. ESP-IDF must take the slot as
+  an app for this chip, and the version in the app's header must be no older
+  than the one the board runs (0.9.0 is older than 0.10.0; two builds of one
+  OWLOS are neither): an older OWLOS goes to it over USB. Then the slot starts
+  next, and the board restarts into it 2 s after its ACK.
 - **On trial** (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`): a new firmware
   starts as `ESP_OTA_IMG_PENDING_VERIFY` and says so in its log. Its first
   WELCOME makes it stay (`esp_ota_mark_app_valid_cancel_rollback`). If none

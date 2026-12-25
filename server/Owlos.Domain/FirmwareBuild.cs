@@ -30,10 +30,10 @@ public sealed class FirmwareBuild
     public Guid OwnerId { get; }
     public Guid ThingId { get; }
     public string Chip { get; }
-    public string Key { get; }
-    public string Version { get; }
-    public string Commit { get; }
-    public bool Dirty { get; }
+    public string Key { get; private set; }
+    public string Version { get; private set; }
+    public string Commit { get; private set; }
+    public bool Dirty { get; private set; }
     public BuildState State { get; private set; }
     public bool Cached { get; private set; }
 
@@ -107,6 +107,23 @@ public sealed class FirmwareBuild
         Size = size;
         Started ??= now;
         Finished = now;
+    }
+
+    /// <summary>
+    /// Its inputs as the sources stand when it is built (the sources changed while it waited): built from those, under their key
+    /// and version - the old key would name a firmware of other sources. Only while it waits.
+    /// </summary>
+    public void Retake(string key, string version, string commit, bool dirty)
+    {
+        if (State != BuildState.Queued)
+        {
+            return;
+        }
+
+        Key = key;
+        Version = version;
+        Commit = commit;
+        Dirty = dirty;
     }
 
     /// <summary>The server stopped while it was being built: it waits again, from the start.</summary>

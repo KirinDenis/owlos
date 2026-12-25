@@ -1,6 +1,6 @@
 // The catalog (GET /api/catalog, catalog/*.json): the chips a controller can
 // be and their pins, the drivers and what each needs, the boards OWLOS knows
-// with their wirings. Read once per page.
+// with their wirings. Read once per page, and again after a read that failed.
 
 import { api } from "./api.js";
 
@@ -9,6 +9,10 @@ let reading = null;
 export function catalog() {
   if (!reading) {
     reading = api.get("/api/catalog").then(index);
+    // a read that failed (the server away a moment) is not kept: the next call asks again
+    reading.catch(() => {
+      reading = null;
+    });
   }
 
   return reading;

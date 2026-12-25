@@ -198,6 +198,8 @@ public sealed class ScreenWorker : BackgroundService
                 continue;
             }
 
+            // The copy was read when it came online; its picture says online as long as its session hears it.
+            thing.Heard(s.LastHeard);
             IReadOnlyList<Display> displays = Display.Of(_catalog, thing.Wiring);
             if (reload.Contains(thing.Id))
             {

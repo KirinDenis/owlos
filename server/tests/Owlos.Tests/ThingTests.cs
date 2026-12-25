@@ -121,7 +121,7 @@ public class EnrolTests
         (User _, string token2) = await h.Person("leaving@example.com");
         Authed leaving = await h.Authed(token2);
         ThingWithToken gone = await h.Enrol(leaving, "Gone");
-        Assert.True((await new DeleteAccount(h.A).Handle(leaving, new DeleteAccountRequest(Harness.Password), h.Caller)).Ok);
+        Assert.True((await h.DeleteAccount().Handle(leaving, new DeleteAccountRequest(Harness.Password), h.Caller)).Ok);
         Assert.Null(await h.Things.ById(gone.Thing.Id));
         Assert.Equal(Errors.BadThingToken, (await new AuthenticateThing(h.A).Handle(gone.Token)).Error?.Code);
         Assert.NotNull(await h.Things.ById(kept.Thing.Id));                    // another's things stay
@@ -160,6 +160,27 @@ public class ReportTests
         Assert.Equal(2, h.Readings.Count);                                     // the float and the bool, not the text
         h.Clock.Advance(TimeSpan.FromSeconds(61));
         Assert.False((await new GetThing(h.A, h.ThingsOptions).Handle(me, t.Thing.Id)).Value!.Thing.Online);
+    }
+
+    [Fact]
+    public async Task A_thing_of_more_numbers_than_its_day_holds_keeps_each_less_often_never_none()
+    {
+        // two numbers fit at one a minute; four come: each every two minutes
+        (Harness h, Authed _, ThingWithToken t) = await Ready(new ThingsOptions { ReadingsPerDay = 2 * 1440 });
+        ReportedProperty[] four =
+        {
+            new ReportedProperty("a", "x", "float", "read", "", "1"), new ReportedProperty("b", "x", "float", "read", "", "2"),
+            new ReportedProperty("c", "x", "int", "read", "", "3"), new ReportedProperty("d", "x", "bool", "read", "", "true"),
+        };
+        Assert.True((await h.Report(t.Token, four)).Ok);
+        Assert.Equal(4, h.Readings.Count);
+        h.Clock.Advance(TimeSpan.FromSeconds(61));
+        Assert.True((await h.Report(t.Token, four)).Ok);
+        Assert.Equal(4, h.Readings.Count);                                     // a minute on: not yet
+        h.Clock.Advance(TimeSpan.FromSeconds(60));
+        Assert.True((await h.Report(t.Token, four)).Ok);
+        Assert.Equal(8, h.Readings.Count);                                     // two minutes on: each again
+        Assert.Equal(TimeSpan.FromSeconds(60), new ThingsOptions().ReadingEveryFor(20));   // a usual board keeps its minute
     }
 
     [Theory]
@@ -304,6 +325,32 @@ public class WishTests
         Assert.Equal(Errors.BadValue, (await Set(h, me, t, "led", "on", "bright")).Error?.Code);
         Assert.Equal(Errors.BadValue, (await Set(h, me, t, "led", "on", null)).Error?.Code);
         Assert.Equal(Errors.NotFound, (await Set(h, me, t, "led", "colour", "red")).Error?.Code);
+    }
+
+    [Fact]
+    public async Task A_wish_made_while_a_report_is_written_is_kept()
+    {
+        (Harness h, Authed me, ThingWithToken t) = await Reported();
+        h.Things.WhileReporting = async () => Assert.True((await Set(h, me, t, "led", "on", "true")).Ok);
+
+        Assert.True((await h.Report(t.Token, new ReportedProperty("led", "on", "bool", "write", "", "false"))).Ok);
+
+        ThingProperty p = (await h.Things.Property(t.Thing.Id, "led", "on"))!;
+        Assert.Equal(("true", "false"), (p.Desired, p.Value));                    // the report read no wish, and wrote none over it
+    }
+
+    [Fact]
+    public async Task A_report_that_carries_out_a_wish_keeps_the_newer_one_made_meanwhile()
+    {
+        (Harness h, Authed me, ThingWithToken t) = await Reported();
+        Assert.True((await Set(h, me, t, "led", "on", "true")).Ok);
+        h.Clock.Advance(TimeSpan.FromSeconds(1));
+        h.Things.WhileReporting = async () => Assert.True((await Set(h, me, t, "led", "on", "false")).Ok);
+
+        Assert.True((await h.Report(t.Token, new ReportedProperty("led", "on", "bool", "write", "", "true"))).Ok);
+
+        ThingProperty p = (await h.Things.Property(t.Thing.Id, "led", "on"))!;
+        Assert.Equal(("false", "true"), (p.Desired, p.Value));                    // "true" is done; the person's "false" waits
     }
 
     [Fact]

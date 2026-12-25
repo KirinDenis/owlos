@@ -1,12 +1,13 @@
 using Microsoft.Extensions.Options;
 using Owlos.Domain;
+using Owlos.Protocol;
 
 namespace Owlos.Application;
 
 /// <summary>
 /// POST /api/builds/{id}/send: my finished build over the air to its controller (docs/PROTOCOL.md 12). The controller is
 /// online, of the build's chip, and takes this server's firmware - the signer it was given over USB is this server's; it
-/// does not run that firmware already, and none is on its way to it. The update waits for the controller's session,
+/// does not run that firmware already nor a newer OWLOS, and none is on its way to it. The update waits for the controller's session,
 /// which sends it (BoardFirmware); what comes of it is the update's state.
 /// </summary>
 public sealed class SendFirmware
@@ -26,6 +27,9 @@ public sealed class SendFirmware
         new(Errors.Conflict, "It takes firmware signed by another server: write a firmware to it over USB once, from this panel, to give it this server's signer.");
 
     public static readonly Error RunsIt = new(Errors.Conflict, "It runs this firmware already.");
+
+    public static Error Older(string runs) =>
+        new(Errors.Conflict, $"Its controller runs a newer OWLOS ({runs}), and takes no older one over the air: an older one goes to it over USB.");
 
     public static readonly Error OnItsWay = new(Errors.Conflict, "A firmware is on its way to it already: wait for it.");
 
@@ -97,6 +101,11 @@ public sealed class SendFirmware
         if (t.Firmware == b.Version)
         {
             return RunsIt;
+        }
+
+        if (FirmwareSignature.Older(b.Version, t.Firmware))
+        {
+            return Older(t.Firmware);
         }
 
         FirmwareUpdate? last = await _updates.LastOf(t.Id);

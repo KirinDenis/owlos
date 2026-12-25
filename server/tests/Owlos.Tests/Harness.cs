@@ -82,7 +82,7 @@ public sealed partial class Harness
     /// <summary>The server's firmware key from the tests' pepper: the key of the test vector owltest checks too (FirmwareSignerTests).</summary>
     public FirmwareSigner Signer { get; } = new(KeysOf(Pepper));
 
-    public Harness(bool requireTotp = true, ThingsOptions? things = null)
+    public Harness(bool requireTotp = true, ThingsOptions? things = null, IPasswordHasher? hasher = null)
     {
         ThingsOptions = Options.Create(things ?? new ThingsOptions());
         A = new Accounts(Users,
@@ -91,7 +91,7 @@ public sealed partial class Harness
                          Bans,
                          Activity,
                          Mail,
-                         new Pbkdf2Hasher(Options.Create(new AccountsOptions { Iterations = 1000 })),
+                         hasher ?? FastHasher(),
                          Totp,
                          new SealedAdminSecrets(Secrets, Keys),
                          Things,
@@ -105,6 +105,9 @@ public sealed partial class Harness
         BoardKeys = new SealedBoardKeys(Keys);
         Lines = new SetupLines(BoardsOptions, Options.Create(new SiteOptions { Url = "http://site.test" }));
     }
+
+    /// <summary>The server's hasher, with few iterations: the tests sign in often.</summary>
+    public static IPasswordHasher FastHasher() => new Pbkdf2Hasher(Options.Create(new AccountsOptions { Iterations = 1000 }));
 
     /// <summary>The e-mail keys of a pepper, as the server makes them from Accounts:Pepper.</summary>
     public static EmailKeys KeysOf(byte[] pepper) => new EmailKeys(Options.Create(new AccountsOptions { Pepper = Convert.ToBase64String(pepper) }));
@@ -195,6 +198,14 @@ public sealed partial class Harness
 
     /// <summary>The builds' queue: one, as the server has one.</summary>
     public FirmwareQueue Queue => _queue ??= new FirmwareQueue(Builds, Builder, Clock, Live);
+
+    public AccountWipe AccountWipe() => new(A, Dashboards, Builds, Updates, Builder);
+
+    public DeleteAccount DeleteAccount() => new(A, AccountWipe());
+
+    public AdminDeleteUser AdminDeleteUser() => new(A, AccountWipe());
+
+    public ExportData ExportData() => new(A, Dashboards, Builds, Updates);
 
     public StartBuild StartBuild() => new(A, Catalog, GetScreenBuild(), Builds, Builder, Queue, Live, Options.Create(Firmware));
 

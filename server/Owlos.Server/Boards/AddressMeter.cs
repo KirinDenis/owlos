@@ -1,12 +1,14 @@
 using System.Net;
+using System.Net.Sockets;
 
 namespace Owlos.Server.Boards;
 
 /// <summary>
-/// Packets per address per second and HELLOs per address per minute, in
-/// memory (docs/ARCHITECTURE.md 9): past the limit an address's packets are
-/// dropped until the next second or minute. Nothing is blocked and nothing is
-/// kept - a controller's mistake costs it a moment, never its address.
+/// Packets outside a session per address per second, and HELLOs per address
+/// per minute, in memory (docs/ARCHITECTURE.md 9): past the limit an address's
+/// packets are dropped until the next second or minute. An IPv6 address counts
+/// with its whole /64 (a home or a phone has one). Nothing is blocked and
+/// nothing is kept - a controller's mistake costs it a moment, never its address.
 /// </summary>
 public sealed class AddressMeter
 {
@@ -28,9 +30,10 @@ public sealed class AddressMeter
         long second = now.ToUnixTimeSeconds();
         lock (_lock)
         {
-            (long Second, int Count) c = _packets.GetValueOrDefault(address);
+            IPAddress key = Network(address);
+            (long Second, int Count) c = _packets.GetValueOrDefault(key);
             c = c.Second == second ? (second, c.Count + 1) : (second, 1);
-            _packets[address] = c;
+            _packets[key] = c;
             return c.Count <= _packetsPerSecond;
         }
     }
@@ -41,11 +44,30 @@ public sealed class AddressMeter
         long minute = now.ToUnixTimeSeconds() / 60;
         lock (_lock)
         {
-            (long Minute, int Count) c = _hellos.GetValueOrDefault(address);
+            IPAddress key = Network(address);
+            (long Minute, int Count) c = _hellos.GetValueOrDefault(key);
             c = c.Minute == minute ? (minute, c.Count + 1) : (minute, 1);
-            _hellos[address] = c;
+            _hellos[key] = c;
             return c.Count <= _hellosPerMinute;
         }
+    }
+
+    /// <summary>What an address is counted by: an IPv4 address itself, the /64 of an IPv6 one.</summary>
+    public static IPAddress Network(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+        {
+            return address.MapToIPv4();
+        }
+
+        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return address;
+        }
+
+        byte[] bytes = address.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new IPAddress(bytes);
     }
 
     /// <summary>The counts of seconds and minutes gone are forgotten.</summary>

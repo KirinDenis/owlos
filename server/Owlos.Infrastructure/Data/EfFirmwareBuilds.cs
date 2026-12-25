@@ -25,7 +25,14 @@ public sealed class EfFirmwareBuilds : IFirmwareBuilds
     {
         await using OwlosDb db = await _factory.CreateDbContextAsync();
         db.FirmwareBuilds.Update(build);
-        await db.SaveChangesAsync();
+        try
+        {
+            await db.SaveChangesAsync();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // its row is gone: its account was deleted while it was built
+        }
     }
 
     public async Task<FirmwareBuild?> ById(Guid id)
@@ -38,6 +45,38 @@ public sealed class EfFirmwareBuilds : IFirmwareBuilds
     {
         await using OwlosDb db = await _factory.CreateDbContextAsync();
         return await db.FirmwareBuilds.AsNoTracking().Where(b => b.ThingId == thingId).OrderByDescending(b => b.Created).Take(limit).ToListAsync();
+    }
+
+    public async Task<IReadOnlySet<string>> KeysInUse(DateTimeOffset since, IReadOnlyCollection<Guid> builds)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        List<Guid> ids = builds.ToList();
+        List<string> keys = await db.FirmwareBuilds.AsNoTracking()
+            .Where(b => b.Created >= since || b.State == BuildState.Queued || b.State == BuildState.Running || ids.Contains(b.Id))
+            .Select(b => b.Key)
+            .Distinct()
+            .ToListAsync();
+        return keys.ToHashSet();
+    }
+
+    public async Task<IReadOnlyList<FirmwareBuild>> OfOwner(Guid ownerId)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        return await db.FirmwareBuilds.AsNoTracking().Where(b => b.OwnerId == ownerId).OrderByDescending(b => b.Created).ToListAsync();
+    }
+
+    public async Task RemoveAllOf(Guid ownerId)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        await db.FirmwareBuilds.Where(b => b.OwnerId == ownerId).ExecuteDeleteAsync();
+    }
+
+    public async Task<IReadOnlySet<string>> KeysNamed(IReadOnlyCollection<string> keys)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        List<string> asked = keys.ToList();
+        List<string> named = await db.FirmwareBuilds.AsNoTracking().Where(b => asked.Contains(b.Key)).Select(b => b.Key).Distinct().ToListAsync();
+        return named.ToHashSet();
     }
 
     public async Task<IReadOnlyList<FirmwareBuild>> Unfinished()

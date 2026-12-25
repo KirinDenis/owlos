@@ -1463,10 +1463,21 @@ async function save() {
   drawBar();
   try {
     if (!saved) {
-      saved = await api.post("/api/dashboards", { name: body.name });
+      const made = await api.post("/api/dashboards", { name: body.name });
+      try {
+        saved = await api.put(`/api/dashboards/${made.id}`, body);
+      } catch (e) {
+        // refused: the empty dashboard made for it goes again, not left in the person's list
+        try {
+          await api.del(`/api/dashboards/${made.id}`);
+        } catch {
+          // it stays, empty, in the list of dashboards: the person can delete it there
+        }
+        throw e;
+      }
+    } else {
+      saved = await api.put(`/api/dashboards/${saved.id}`, body);
     }
-
-    saved = await api.put(`/api/dashboards/${saved.id}`, body);
     if (display.dashboardId !== saved.id) {
       display = await api.put(path, { dashboardId: saved.id, timeZone: display.timeZone });
       screens = screens.map((v) => (v.thingId === thingId && v.device === device ? display : v));

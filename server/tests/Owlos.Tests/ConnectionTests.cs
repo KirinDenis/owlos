@@ -284,7 +284,7 @@ public class AuthHandlerTests
     private static (IServiceProvider Sp, Harness H) Services()
     {
         Harness h = new Harness();
-        ClientAddresses addresses = new ClientAddresses(Options.Create(new NetOptions()));
+        ClientAddresses addresses = new ClientAddresses(Options.Create(new NetOptions()), NullLogger<ClientAddresses>.Instance);
         Shield shield = new Shield(Options.Create(new SiteOptions { Url = "http://site.test" }),
                                    Options.Create(new AdminOptions()),
                                    addresses,

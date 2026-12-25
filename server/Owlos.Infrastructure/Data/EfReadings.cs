@@ -64,9 +64,29 @@ public sealed class EfReadings : IReadings
         return rows.Select(r => new ReadingStep(r.Driver, r.Name, r.Step, r.Avg, r.Min, r.Max, r.Count)).ToList();
     }
 
+    /// <summary>The readings one statement of the purge erases at most.</summary>
+    public const int RemoveBatch = 10_000;
+
+    /// <summary>
+    /// In batches of RemoveBatch, each a statement of its own: a purge of
+    /// months (a server off for long, Things:KeepReadingsDays made shorter)
+    /// holds no lock for long and never meets the command's time limit.
+    /// </summary>
     public async Task<int> RemoveBefore(DateTimeOffset cut)
     {
         await using OwlosDb db = await _factory.CreateDbContextAsync();
-        return await db.Readings.Where(r => r.At < cut).ExecuteDeleteAsync();
+        DateTimeOffset before = cut.ToUniversalTime();
+        int total = 0;
+        while (true)
+        {
+            int n = await db.Database.ExecuteSqlAsync($"""
+                DELETE FROM readings WHERE id IN (SELECT id FROM readings WHERE at < {before} LIMIT {RemoveBatch})
+                """);
+            total += n;
+            if (n < RemoveBatch)
+            {
+                return total;
+            }
+        }
     }
 }

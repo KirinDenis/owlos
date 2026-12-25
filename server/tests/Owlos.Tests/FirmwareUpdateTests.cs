@@ -95,6 +95,8 @@ public class FirmwareUpdateTests
         Assert.Equal(SendFirmware.OtherChip("esp32s3", "esp32").Message, await Refused(air));
         await Hello(air.H, air.Thing.Id, "esp32", air.Build.Version, air.H.Signer.Fingerprint);
         Assert.Equal(SendFirmware.RunsIt.Message, await Refused(air));
+        await Hello(air.H, air.Thing.Id, "esp32", "0.2.0", air.H.Signer.Fingerprint);
+        Assert.Equal(SendFirmware.Older("0.2.0").Message, await Refused(air));
 
         await Hello(air.H, air.Thing.Id, "esp32", Before, air.H.Signer.Fingerprint);
         air.H.Clock.Advance(TimeSpan.FromDays(1));
@@ -160,7 +162,8 @@ public class FirmwareUpdateTests
         Assert.Equal(air.H.Signer.PublicKey, next.Key);
         Assert.Equal(air.Build.Size, next.Bytes.Length);
         Assert.Equal(air.Build.Version, BoardClient.ImageVersion(next.Bytes));
-        Assert.True(BoardClient.Holds(next.Key, next.Bytes, next.Signature));
+        Assert.True(BoardClient.Holds(next.Key, air.Thing.Id, next.Bytes, next.Signature));
+        Assert.False(BoardClient.Holds(next.Key, Guid.NewGuid(), next.Bytes, next.Signature));   // signed for its controller alone
 
         // the session writes it; the controller restarts into it
         next.Update.Begin(now);
@@ -230,6 +233,18 @@ public class FirmwareUpdateTests
         Assert.Null(await firmware.Next((await air.H.Things.ById(air.Thing.Id))!, air.H.Clock.UtcNow));
         Assert.Equal((UpdateState.Failed, "Its firmware is no longer on this server: build it again."),
                      (air.H.Updates.ById(d.Id)!.State, air.H.Updates.ById(d.Id)!.Words));
+    }
+
+    [Fact]
+    public async Task One_older_than_what_its_controller_came_back_with_is_never_sent()
+    {
+        Air air = await Ready();
+        UpdateView sent = (await air.H.SendFirmware().Handle(air.Me, air.Build.Id)).Value!;
+        await Hello(air.H, air.Thing.Id, "esp32", "0.2.0+0123456789ab", air.H.Signer.Fingerprint);   // a newer one went to it over USB
+
+        Assert.Null(await air.H.BoardFirmware().Next((await air.H.Things.ById(air.Thing.Id))!, air.H.Clock.UtcNow));
+        FirmwareUpdate u = air.H.Updates.ById(sent.Id)!;
+        Assert.Equal((UpdateState.Refused, SendFirmware.Older("0.2.0+0123456789ab").Message), (u.State, u.Words));
     }
 }
 

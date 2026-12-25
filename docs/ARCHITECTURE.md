@@ -81,7 +81,8 @@ the firmware has the same driver names.
 
 A board made with its devices on pins of its own - the OWLOS Air Quality, an
 ESP32 with a display, eCO2 and TVOC, temperature and humidity, gas and light
-sensors - is a wiring written once in catalog/boards.json. Picked as the
+sensors; LCDWIKI's E32R35T, an ESP32 with a 3.5-inch display - is a wiring
+written once in catalog/boards.json. Picked as the
 **Board** when a controller is added (or from an empty wiring), its devices
 fill the wiring in; after that it is a wiring like any other. The server
 checks each board at its start as it checks a wiring, so one that does not
@@ -238,7 +239,8 @@ and Account at its foot. The pages:
   **Save** waits until it is chosen again), a tile too small on the display to
   show anything (under 12 pixels either way), whether the controller's firmware holds this layout, and the
   firmware's card, whose **Build** waits while there are changes not saved. A
-  display lays out 24 tiles at most.
+  display lays out 24 tiles at most: a dashboard of more is shown on none, and
+  one a display shows keeps to 24.
 - **Account** - name, password, sessions, mail links.
 
 **Set it up over USB** - offered right after a controller is added, and on
@@ -345,8 +347,12 @@ displays there.
 - Every packet is sealed (section 4); a HELLO is refused if it is older than
   the last one accepted; an unsealed error is the only plain packet, and it is
   never larger than the packet it answers.
-- The UDP gateway counts packets per address in memory and drops a flood; a
-  controller's mistakes never block an address (server/README.md 3).
+- The UDP gateway counts what comes outside a session - HELLOs, packets of a
+  session it does not know - per network in memory (an IPv4 address, an IPv6
+  /64) and drops a flood; a child's HELLO in a FORWARD counts against its
+  gateway's address. A session's own packets open with its key and are never
+  counted, so a flood from a board's own address does not cut the board off;
+  and a controller's mistakes never block an address (server/README.md 3, 6).
 - People's side is the server's account system: verified mail, sessions,
   lockouts, the IP guard, the admin behind a key, an allow-list and TOTP.
 - The panel's pages may use the serial port and no other device of the
@@ -359,7 +365,9 @@ displays there.
   it (docs/PROTOCOL.md 12): ECDSA P-256 from the pepper, held in the server's
   memory only, never seen by a build. Whose key a board takes - its signer -
   reaches it over the USB cable only, and nothing from the network changes it:
-  a setup line given out opens a session, but sends no firmware.
+  a setup line given out opens a session, but sends no firmware. Each one is
+  signed for one controller - on any other it does not hold - and a board
+  takes no older OWLOS over the air.
 
 ## 10. Where things are
 
@@ -503,7 +511,9 @@ costs nothing; each chip keeps its build folder, so a change compiles only
 what changed. The firmware says which build it is, in its HELLO and over USB:
 `0.1.0+3fa2c1d09e8b`, the first signs of its key (`firmware/main/build_id.h`).
 The build's record keeps the sources' commit, and whether they had changes not
-committed. One build runs at a time, the others wait; a person has one on its
+committed. One build runs at a time, the others wait; a build that waited is
+built from the sources as they are when its turn comes, and its key, version
+and commit are taken again then; a person has one on its
 way and `Firmware:PerDay` in 24 hours, and every build belongs to an account
 (11.5). The script sees the system's environment only, never the server's
 settings. Its log, which the page follows as it is made (`GET

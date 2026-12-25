@@ -51,4 +51,10 @@ public sealed class EfDashboards : IDashboards
         await using OwlosDb db = await _factory.CreateDbContextAsync();
         await db.Dashboards.Where(d => d.Id == id).ExecuteDeleteAsync();
     }
+
+    public async Task RemoveAllOf(Guid ownerId)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        await db.Dashboards.Where(d => d.OwnerId == ownerId).ExecuteDeleteAsync();
+    }
 }

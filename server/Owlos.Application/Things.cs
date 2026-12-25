@@ -335,7 +335,7 @@ public sealed class SetProperty
         }
 
         p.Desire(value, _accounts.Now);
-        await _accounts.Things.SaveProperties(t.Id, new[] { p });
+        await _accounts.Things.Desire(t.Id, driver, name, value, p.DesiredAt!.Value);
         await _accounts.Log(me.User.Id, ThingActivity.Set, caller, $"{t.Id} {driver}.{name}");
         _accounts.Live.Publish(new LiveEvent(LiveKind.Wish, t.OwnerId, t.Id, driver, name, value, _accounts.Now));
         return Result<PropertyView>.Success(ThingViews.Of(p));
@@ -499,7 +499,13 @@ public sealed class ReportThing
             return Result<ReportAnswer>.Fail(Errors.BadProperty, $"One thing has {_options.MaxProperties} properties at most.");
         }
 
+        // The readings budget (Things:ReadingsPerDay): a thing of many numbers keeps a reading of each less often, never none.
+        int numbers = known.Values.Count(p => PropertyValue.IsNumber(p.Type))
+                      + items.Count(i => !known.ContainsKey(i.Driver + "." + i.Name) && PropertyValue.IsNumber(i.Type));
+        TimeSpan every = _options.ReadingEveryFor(numbers);
         List<ThingProperty> changed = new List<ThingProperty>();
+        // the wishes this report carried out or gave up: by when each was made, so a newer one is not forgotten with it
+        List<(string Driver, string Name, DateTimeOffset MadeAt)> done = new List<(string Driver, string Name, DateTimeOffset MadeAt)>();
         List<Reading> readings = new List<Reading>();
         List<LiveEvent> news = new List<LiveEvent>();
         foreach (Checked i in items)
@@ -508,9 +514,14 @@ public sealed class ReportThing
             if (known.TryGetValue(key, out ThingProperty? p))
             {
                 string before = p.Value;
-                bool hadWish = p.Desired is not null;
-                p.Report(i.Type, i.Access, i.Unit, i.Value, now);
-                if (before != p.Value || (hadWish && p.Desired is null))
+                DateTimeOffset? wishMade = p.DesiredAt;
+                bool wishOver = p.Report(i.Type, i.Access, i.Unit, i.Value, now);
+                if (wishOver && wishMade is { } made)
+                {
+                    done.Add((i.Driver, i.Name, made));
+                }
+
+                if (before != p.Value || wishOver)
                 {
                     news.Add(new LiveEvent(LiveKind.Value, t.OwnerId, t.Id, i.Driver, i.Name, i.Value, now));
                 }
@@ -524,7 +535,7 @@ public sealed class ReportThing
 
             changed.Add(p);
             double? number = PropertyValue.Number(i.Type, i.Value);
-            if (number is not null && p.TakeReading(now, _options.ReadingEvery))
+            if (number is not null && p.TakeReading(now, every))
             {
                 readings.Add(new Reading(0, t.Id, i.Driver, i.Name, now, number.Value));
             }
@@ -532,7 +543,12 @@ public sealed class ReportThing
 
         if (changed.Count > 0)
         {
-            await _accounts.Things.SaveProperties(t.Id, changed);
+            await _accounts.Things.SaveReported(t.Id, changed);
+        }
+
+        foreach ((string driver, string name, DateTimeOffset madeAt) in done)
+        {
+            await _accounts.Things.WishDone(t.Id, driver, name, madeAt);
         }
 
         if (readings.Count > 0)

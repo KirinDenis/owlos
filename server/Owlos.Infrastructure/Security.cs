@@ -11,6 +11,8 @@ namespace Owlos.Infrastructure;
 /// parameters - "pbkdf2-sha256$600000$&lt;salt&gt;$&lt;hash&gt;" - so they can
 /// be raised later: a hash made with fewer iterations is rehashed at the next
 /// sign-in. The idea is OWLOS-LAN's Accounts.cs Hash() (commit a22dc49d).
+/// Half the machine's cores hash at once, one at least: a crowd of sign-ins
+/// waits its turn, and the controllers' sessions keep a core of their own.
 /// </summary>
 public sealed class Pbkdf2Hasher : IPasswordHasher
 {
@@ -25,14 +27,18 @@ public sealed class Pbkdf2Hasher : IPasswordHasher
     public const int DefaultIterations = 600_000;
     private const string Scheme = "pbkdf2-sha256";
 
-    public string Hash(string password)
+    /// <summary>How many hash at once, of all the hashers: half the cores, one at least.</summary>
+    public static readonly int AtOnce = Math.Max(1, Environment.ProcessorCount / 2);
+    private static readonly SemaphoreSlim Turn = new SemaphoreSlim(AtOnce, AtOnce);
+
+    public async Task<string> Hash(string password)
     {
         byte[] salt = RandomNumberGenerator.GetBytes(16);
-        byte[] hash = Derive(password, salt, _iterations);
+        byte[] hash = await Derive(password, salt, _iterations);
         return $"{Scheme}${_iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(hash)}";
     }
 
-    public (bool Ok, bool NeedsRehash) Verify(string password, string stored)
+    public async Task<(bool Ok, bool NeedsRehash)> Verify(string password, string stored)
     {
         string[] parts = stored.Split('$');
         if (parts.Length != 4 || parts[0] != Scheme || !int.TryParse(parts[1], out int n) || n < 1)
@@ -52,12 +58,23 @@ public sealed class Pbkdf2Hasher : IPasswordHasher
             return (false, false);
         }
 
-        bool ok = CryptographicOperations.FixedTimeEquals(Derive(password, salt, n), expected);
+        bool ok = CryptographicOperations.FixedTimeEquals(await Derive(password, salt, n), expected);
         return (ok, ok && n < _iterations);
     }
 
-    private static byte[] Derive(string password, byte[] salt, int n) =>
-        Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), salt, n, HashAlgorithmName.SHA256, 32);
+    /// <summary>The slow part, in its turn: waiting costs no thread, only the hashing does.</summary>
+    private static async Task<byte[]> Derive(string password, byte[] salt, int n)
+    {
+        await Turn.WaitAsync();
+        try
+        {
+            return Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), salt, n, HashAlgorithmName.SHA256, 32);
+        }
+        finally
+        {
+            Turn.Release();
+        }
+    }
 }
 
 /// <summary>

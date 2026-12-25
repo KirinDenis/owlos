@@ -397,6 +397,9 @@ namespace Owlos.Infrastructure.Data.Migrations
                     b.HasIndex("At")
                         .HasDatabaseName("readings_at");
 
+                    b.HasIndex("ThingId", "At")
+                        .HasDatabaseName("readings_thing_at");
+
                     b.HasIndex("ThingId", "Driver", "Name", "At")
                         .HasDatabaseName("readings_property_at");
 

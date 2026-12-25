@@ -40,6 +40,21 @@ public sealed class EfUsers : IUsers
         return await SaveUnlessTaken(db);
     }
 
+    public async Task MarkSeen(Guid id, DateTimeOffset at)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        await db.Users.Where(u => u.Id == id && u.State != UserState.Deleted && (u.LastSeen == null || u.LastSeen < at))
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.LastSeen, at));
+    }
+
+    public async Task<bool> ChangePasswordHash(Guid id, string was, string hash)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        int changed = await db.Users.Where(u => u.Id == id && u.PasswordHash == was)
+                              .ExecuteUpdateAsync(s => s.SetProperty(u => u.PasswordHash, hash));
+        return changed == 1;
+    }
+
     /// <summary>False when the e-mail key belongs to another account already.</summary>
     private static async Task<bool> SaveUnlessTaken(OwlosDb db)
     {
@@ -104,6 +119,16 @@ public sealed class EfUsers : IUsers
         int blocked = await db.Users.CountAsync(u => u.State == UserState.Blocked);
         int admins = await active.CountAsync(u => u.Role == Role.Admin);
         return new UserStats(total, verified, active1, active7, active30, blocked, admins);
+    }
+
+    public async Task<IReadOnlyList<User>> Unverified(DateTimeOffset before, int limit)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        return await db.Users.AsNoTracking()
+            .Where(u => u.State == UserState.Active && !u.EmailVerified && u.Created < before)
+            .OrderBy(u => u.Created)
+            .Take(limit)
+            .ToListAsync();
     }
 
     public async Task RemoveIdentities(Guid userId)

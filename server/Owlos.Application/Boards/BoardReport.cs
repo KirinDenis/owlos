@@ -73,6 +73,39 @@ public sealed class BoardReport
         return entries;
     }
 
+    /// <summary>
+    /// Wishes numbered by one declaration, numbered by the next: each by its device and name, when that value is in the next one,
+    /// writable and of the same kind; the others are let go.
+    /// </summary>
+    public static IReadOnlyList<ValueEntry> Renumber(IReadOnlyList<DeclaredValue> before, IReadOnlyList<DeclaredValue> after, IReadOnlyList<ValueEntry> wishes)
+    {
+        List<ValueEntry> entries = new List<ValueEntry>();
+        foreach (ValueEntry w in wishes)
+        {
+            if (w.Number >= before.Count)
+            {
+                continue;
+            }
+
+            DeclaredValue was = before[w.Number];
+            for (int i = 0; i < after.Count && i <= byte.MaxValue; i++)
+            {
+                DeclaredValue d = after[i];
+                if (d.Device == was.Device && d.Name == was.Name)
+                {
+                    if (d.Writable && d.Kind == was.Kind)
+                    {
+                        entries.Add(new ValueEntry((byte)i, w.Value));
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        return entries;
+    }
+
     public static string TypeOf(ValueKind kind) => kind switch
     {
         ValueKind.Int => "int",

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Owlos.Application;
 using Owlos.Domain;
 
@@ -7,6 +8,9 @@ namespace Owlos.Infrastructure.Data;
 /// <summary>The things and their properties (README.md 6). A thing deleted takes its properties and readings with it (the foreign keys cascade).</summary>
 public sealed class EfThings : IThings
 {
+    /// <summary>The readings one statement deletes when a thing goes: a few seconds' work at most.</summary>
+    public const int ReadingsAtOnce = 10_000;
+
     private readonly IDbContextFactory<OwlosDb> _factory;
 
     public EfThings(IDbContextFactory<OwlosDb> factory)
@@ -123,13 +127,27 @@ public sealed class EfThings : IThings
     public async Task Remove(Guid id)
     {
         await using OwlosDb db = await _factory.CreateDbContextAsync();
+        await RemoveReadings(db, db.Readings.Where(r => r.ThingId == id));
         await db.Things.Where(t => t.Id == id).ExecuteDeleteAsync();
     }
 
     public async Task<int> RemoveAllOf(Guid ownerId)
     {
         await using OwlosDb db = await _factory.CreateDbContextAsync();
+        await RemoveReadings(db, db.Readings.Where(r => db.Things.Any(t => t.Id == r.ThingId && t.OwnerId == ownerId)));
         return await db.Things.Where(t => t.OwnerId == ownerId).ExecuteDeleteAsync();
+    }
+
+    /// <summary>
+    /// A thing's readings go before it, ReadingsAtOnce in a statement: months of them in the one cascade of its delete would
+    /// take longer than a command may.
+    /// </summary>
+    private static async Task RemoveReadings(OwlosDb db, IQueryable<Reading> readings)
+    {
+        while (await readings.OrderBy(r => r.Id).Take(ReadingsAtOnce).ExecuteDeleteAsync() > 0)
+        {
+            // the next ones
+        }
     }
 
     public async Task<IReadOnlyList<ThingProperty>> Properties(Guid thingId)
@@ -144,25 +162,59 @@ public sealed class EfThings : IThings
         return await db.ThingProperties.AsNoTracking().FirstOrDefaultAsync(p => p.ThingId == thingId && p.Driver == driver && p.Name == name);
     }
 
-    /// <summary>The properties as they are now: the ones the table has are updated, the new ones added - in one save.</summary>
-    public async Task SaveProperties(Guid thingId, IReadOnlyList<ThingProperty> properties)
+    /// <summary>
+    /// The new properties added, and of the known ones the columns a report sets - in one save. Two first reports of a new property
+    /// at once: the second finds it added, and writes over what the first said.
+    /// </summary>
+    public async Task SaveReported(Guid thingId, IReadOnlyList<ThingProperty> properties)
     {
-        await using OwlosDb db = await _factory.CreateDbContextAsync();
-        List<string> known = await db.ThingProperties.Where(p => p.ThingId == thingId).Select(p => p.Driver + "." + p.Name).ToListAsync();
-        HashSet<string> there = new HashSet<string>(known);
-        foreach (ThingProperty p in properties)
+        for (int attempt = 1; ; attempt++)
         {
-            if (there.Contains(p.Driver + "." + p.Name))
+            await using OwlosDb db = await _factory.CreateDbContextAsync();
+            List<string> known = await db.ThingProperties.Where(p => p.ThingId == thingId).Select(p => p.Driver + "." + p.Name).ToListAsync();
+            HashSet<string> there = new HashSet<string>(known);
+            foreach (ThingProperty p in properties)
             {
-                db.ThingProperties.Update(p);
+                if (there.Contains(p.Driver + "." + p.Name))
+                {
+                    EntityEntry<ThingProperty> e = db.ThingProperties.Attach(p);
+                    e.Property(x => x.Type).IsModified = true;
+                    e.Property(x => x.Access).IsModified = true;
+                    e.Property(x => x.Unit).IsModified = true;
+                    e.Property(x => x.Value).IsModified = true;
+                    e.Property(x => x.ReportedAt).IsModified = true;
+                    e.Property(x => x.ReadingAt).IsModified = true;
+                }
+                else
+                {
+                    db.ThingProperties.Add(p);
+                }
             }
-            else
+
+            try
             {
-                db.ThingProperties.Add(p);
+                await db.SaveChangesAsync();
+                return;
+            }
+            catch (DbUpdateException e) when (attempt == 1 && DbErrors.IsUniqueViolation(e))
+            {
+                // another report added one of the new ones just now: again, with it known
             }
         }
+    }
 
-        await db.SaveChangesAsync();
+    public async Task Desire(Guid thingId, string driver, string name, string desired, DateTimeOffset at)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        await db.ThingProperties.Where(p => p.ThingId == thingId && p.Driver == driver && p.Name == name)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Desired, desired).SetProperty(p => p.DesiredAt, at));
+    }
+
+    public async Task WishDone(Guid thingId, string driver, string name, DateTimeOffset madeAt)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        await db.ThingProperties.Where(p => p.ThingId == thingId && p.Driver == driver && p.Name == name && p.DesiredAt == madeAt)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Desired, (string?)null).SetProperty(p => p.DesiredAt, (DateTimeOffset?)null));
     }
 
     public async Task<ThingStats> Stats(DateTimeOffset now, TimeSpan online)

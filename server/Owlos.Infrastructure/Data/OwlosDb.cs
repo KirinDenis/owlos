@@ -260,6 +260,8 @@ public sealed class OwlosDb : DbContext
         e.Property(r => r.Value).HasColumnName("value");
         e.HasOne<Thing>().WithMany().HasForeignKey(r => r.ThingId).OnDelete(DeleteBehavior.Cascade);
         e.HasIndex(r => new { r.ThingId, r.Driver, r.Name, r.At }).HasDatabaseName("readings_property_at");
+        // a screen's graphs of all a thing's numbers: its readings since then, not its whole history
+        e.HasIndex(r => new { r.ThingId, r.At }).HasDatabaseName("readings_thing_at");
         e.HasIndex(r => r.At).HasDatabaseName("readings_at");
     }
 

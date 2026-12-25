@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -131,8 +133,39 @@ public sealed class Accounts
         return token;
     }
 
-    /// <summary>The lockout's key of an address: its e-mail key, so not even memory holds the address longer than its request.</summary>
-    public static string LockKey(byte[] emailKey) => "login:" + Convert.ToHexString(emailKey);
+    /// <summary>
+    /// The lockout's keys of a sign-in (LoginThrottle): the account as tried from the caller's network, and the account as tried
+    /// from everywhere. The account is its e-mail key, so not even memory holds the e-mail address longer than its request. The
+    /// admin page's sign-in counts apart: wrong passwords on the public sign-in never lock an admin out of it.
+    /// </summary>
+    public static LockKeys LockKeys(byte[] emailKey, Caller caller, bool admin = false)
+    {
+        string account = (admin ? "admin:" : "login:") + Convert.ToHexString(emailKey);
+        return new LockKeys(account + ":" + Network(caller.Address), account);
+    }
+
+    /// <summary>The network a sign-in comes from: an IPv4 address as it is, the /64 of an IPv6 one (a home or a phone has a whole /64).</summary>
+    public static string Network(string address)
+    {
+        if (!IPAddress.TryParse(address, out IPAddress? ip))
+        {
+            return address;
+        }
+
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6)
+        {
+            return ip.ToString();
+        }
+
+        byte[] bytes = ip.GetAddressBytes();
+        Array.Clear(bytes, 8, 8);
+        return new IPAddress(bytes) + "/64";
+    }
 
     /// <summary>
     /// The password rule without the address (a reset link, a change of
@@ -175,7 +208,12 @@ public sealed class Accounts
     }
 
     /// <summary>Hashing an unknown account's password anyway: a wrong e-mail takes as long as a wrong password.</summary>
-    public void SpendTime(string password) => Hasher.Verify(password, DummyHash ??= Hasher.Hash("not a password of anyone"));
+    public async Task SpendTime(string password)
+    {
+        DummyHash ??= await Hasher.Hash("not a password of anyone");
+        await Hasher.Verify(password, DummyHash);
+    }
+
     private string? DummyHash;
 
     public static string Trim(string s, int max) => s.Length <= max ? s : s[..max];
@@ -183,18 +221,29 @@ public sealed class Accounts
 
 public sealed record NewSession(string Token, Session Session);
 
+/// <summary>The lockout's two counts of one sign-in (Accounts.LockKeys): the account from the caller's network, and from everywhere.</summary>
+public sealed record LockKeys(string Here, string Everywhere);
+
 /// <summary>
-/// Wrong passwords per account (README.md 2): 5 in 15 minutes -> 15 minutes
-/// of waiting. Counted for an e-mail whether or not it is an account, so the
-/// lockout says nothing about who is registered. Kept in the database
-/// (ILoginLocks), so a restart forgives nobody - neither an account nor an
-/// address (the IP guard's bans are there too).
+/// Wrong passwords per account (README.md 2): 5 in 15 minutes from one
+/// network -> 15 minutes of waiting there; 50 in 15 minutes from everywhere
+/// (a guess spread over many networks) -> 15 minutes of waiting for everyone.
+/// So a stranger's wrong passwords lock the stranger out, not the person.
+/// Counted for an e-mail whether or not it is an account, so the lockout says
+/// nothing about who is registered. The mails one address gets are counted
+/// here too (MayMail): MailsPerDay at most, whoever asks. Kept in the database (ILoginLocks), so a
+/// restart forgives nobody - neither an account nor an address (the IP
+/// guard's bans are there too).
 /// </summary>
 public sealed class LoginThrottle
 {
     public const int MaxFails = 5;
+    public const int MaxFailsEverywhere = 50;
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan Lock = TimeSpan.FromMinutes(15);
+    /// <summary>The mails one address gets in a day at most (README.md 2): a stranger cannot fill a mailbox from here.</summary>
+    public const int MailsPerDay = 5;
+    public static readonly TimeSpan MailDay = TimeSpan.FromDays(1);
 
     private readonly ILoginLocks _locks;
     private readonly IClock _clock;
@@ -205,29 +254,63 @@ public sealed class LoginThrottle
         _clock = clock;
     }
 
-    public async Task<TimeSpan?> Waiting(string key)
+    /// <summary>How long this sign-in waits yet: the later of its two locks; null when neither is locked.</summary>
+    public async Task<TimeSpan?> Waiting(LockKeys keys)
     {
         DateTimeOffset now = _clock.UtcNow;
-        return await _locks.LockedUntil(key, now) is { } until ? until - now : null;
-    }
-
-    /// <summary>One more wrong password; the wait, when this one locked it.</summary>
-    public async Task<TimeSpan?> Fail(string key)
-    {
-        DateTimeOffset now = _clock.UtcNow;
-        if (await _locks.AddFail(key, now, Window) < MaxFails)
+        DateTimeOffset? here = await _locks.LockedUntil(keys.Here, now);
+        DateTimeOffset? everywhere = await _locks.LockedUntil(keys.Everywhere, now);
+        DateTimeOffset? until = here;
+        if (everywhere is { } e && (until is null || e > until))
         {
-            return null;
+            until = e;
         }
 
-        await _locks.Lock(key, now, now + Lock);
-        return Lock;
+        return until is { } u ? u - now : null;
     }
 
-    public Task Clear(string key) => _locks.Remove(key);
+    /// <summary>One more wrong password, on both counts; the wait, when this one locked either.</summary>
+    public async Task<TimeSpan?> Fail(LockKeys keys)
+    {
+        DateTimeOffset now = _clock.UtcNow;
+        bool here = await _locks.AddFail(keys.Here, now, Window) >= MaxFails;
+        bool everywhere = await _locks.AddFail(keys.Everywhere, now, Window) >= MaxFailsEverywhere;
+        if (here)
+        {
+            await _locks.Lock(keys.Here, now, now + Lock);
+        }
 
-    /// <summary>Forgets the old entries (Maintenance calls it).</summary>
-    public Task<int> Sweep() => _locks.RemoveOld(_clock.UtcNow, Window);
+        if (everywhere)
+        {
+            await _locks.Lock(keys.Everywhere, now, now + Lock);
+        }
+
+        return here || everywhere ? Lock : null;
+    }
+
+    /// <summary>
+    /// A sign-in that passed: its network's count starts again. The count from everywhere does not: the person's own sign-in
+    /// must not give a guess spread over many networks a fresh start.
+    /// </summary>
+    public Task Clear(LockKeys keys) => _locks.Remove(keys.Here);
+
+    /// <summary>A new password set from the mail: both counts start again (whatever was guessed, it is not the password now).</summary>
+    public async Task ClearAll(LockKeys keys)
+    {
+        await _locks.Remove(keys.Here);
+        await _locks.Remove(keys.Everywhere);
+    }
+
+    /// <summary>
+    /// One more mail to this address (by its e-mail key; the key holds no
+    /// address): false when it has had MailsPerDay of them since the first of
+    /// its day - nothing is sent then, and the asker hears what it always hears.
+    /// </summary>
+    public async Task<bool> MayMail(byte[] emailKey) =>
+        await _locks.AddFail("mail:" + Convert.ToHexString(emailKey), _clock.UtcNow, MailDay) <= MailsPerDay;
+
+    /// <summary>Forgets the old entries (Maintenance calls it): a day after their count began - the mails' day is the longest window.</summary>
+    public Task<int> Sweep() => _locks.RemoveOld(_clock.UtcNow, MailDay);
 }
 
 /// <summary>
@@ -236,8 +319,9 @@ public sealed class LoginThrottle
 /// </summary>
 public static class Mails
 {
-    public static Mail Verify(string to, string name, string link) => new(to, "OWLOS: confirm your e-mail",
-        $"Hello {name},\r\n\r\nto confirm this is your address, open this link (it works for 24 hours, once):\r\n\r\n{link}\r\n\r\n" +
+    // A mail to an address nobody has confirmed carries nothing the asker typed (not the name): the form sends no one's words.
+    public static Mail Verify(string to, string link) => new(to, "OWLOS: confirm your e-mail",
+        $"Hello,\r\n\r\nto confirm this is your address, open this link (it works for 24 hours, once):\r\n\r\n{link}\r\n\r\n" +
         "If you did not make an account at OWLOS, ignore this mail - nothing happens without the link.\r\n\r\n" +
         "OWLOS does not keep your address: only a key made from it, to recognise it when you type it again.\r\n\r\n" +
         "OWLOS\r\n");
@@ -262,30 +346,52 @@ public static class Mails
 }
 
 /// <summary>What one clean-up took away.</summary>
-public sealed record CleanedUp(int Sessions, int Links, int Addresses, int Locks, int Readings, int Online);
+public sealed record CleanedUp(int Sessions, int Links, int Addresses, int Activity, int Locks, int Bans, int Unverified, int Readings, int Online)
+{
+    public int Total => Sessions + Links + Addresses + Activity + Locks + Bans + Unverified + Readings + Online;
+}
 
 /// <summary>
 /// The hourly clean-up (Maintenance runs it): ended sessions and links out,
-/// addresses older than Privacy:KeepDays erased from the activity (README.md 3),
-/// the lockout's old counts forgotten, readings older than Things:KeepReadingsDays erased,
-/// the controllers' online records (ThingLink) older than Boards:KeepLinksDays erased.
+/// addresses older than Privacy:KeepDays erased from the activity (README.md 3)
+/// and the activity itself after Privacy:KeepActivityDays, the lockout's old
+/// counts forgotten, the guard's ended blocks once they make no next block
+/// longer (Guard:MemoryDays), accounts whose address was never confirmed
+/// deleted after Accounts:UnverifiedDays, readings older than
+/// Things:KeepReadingsDays erased, the controllers' online records (ThingLink)
+/// older than Boards:KeepLinksDays erased. Each step on its own: one that fails
+/// is said in the log, and the others still run.
 /// </summary>
 public sealed class CleanUp
 {
+    /// <summary>The accounts never confirmed one clean-up deletes at most: more wait for the next hour.</summary>
+    public const int UnverifiedPerRun = 200;
+
     private readonly Accounts _accounts;
+    private readonly AccountWipe _wipe;
     private readonly IReadings _readings;
     private readonly ILinks _links;
+    private readonly ILogger<CleanUp> _log;
     private readonly int _keepDays;
+    private readonly int _keepActivityDays;
+    private readonly int _unverifiedDays;
+    private readonly TimeSpan _banMemory;
     private readonly int _keepReadingsDays;
     private readonly int _keepLinksDays;
 
-    public CleanUp(Accounts accounts, IReadings readings, ILinks links, IOptions<PrivacyOptions> privacy, IOptions<ThingsOptions> things,
-                   IOptions<BoardsOptions> boards)
+    public CleanUp(Accounts accounts, AccountWipe wipe, IReadings readings, ILinks links, IOptions<PrivacyOptions> privacy,
+                   IOptions<AccountsOptions> accountOptions, IOptions<GuardOptions> guard, IOptions<ThingsOptions> things,
+                   IOptions<BoardsOptions> boards, ILogger<CleanUp> log)
     {
         _accounts = accounts;
+        _wipe = wipe;
         _readings = readings;
         _links = links;
+        _log = log;
         _keepDays = privacy.Value.KeepDays;
+        _keepActivityDays = privacy.Value.KeepActivityDays;
+        _unverifiedDays = accountOptions.Value.UnverifiedDays;
+        _banMemory = guard.Value.Memory;
         _keepReadingsDays = things.Value.KeepReadingsDays;
         _keepLinksDays = boards.Value.KeepLinksDays;
     }
@@ -293,13 +399,42 @@ public sealed class CleanUp
     public async Task<CleanedUp> Handle()
     {
         DateTimeOffset now = _accounts.Now;
-        int sessions = await _accounts.Sessions.RemoveExpired(now);
-        int links = await _accounts.Tokens.RemoveExpired(now);
-        int addresses = await _accounts.Activity.EraseAddressesBefore(now.AddDays(-_keepDays));
-        int locks = await _accounts.Throttle.Sweep();
-        int readings = await _readings.RemoveBefore(now.AddDays(-_keepReadingsDays));
-        int online = await _links.RemoveBefore(now.AddDays(-_keepLinksDays));
-        return new CleanedUp(sessions, links, addresses, locks, readings, online);
+        int sessions = await Step("ended sessions", () => _accounts.Sessions.RemoveExpired(now));
+        int links = await Step("old links", () => _accounts.Tokens.RemoveExpired(now));
+        int addresses = await Step("old addresses", () => _accounts.Activity.EraseAddressesBefore(now.AddDays(-_keepDays)));
+        int activity = await Step("old activity", () => _accounts.Activity.RemoveBefore(now.AddDays(-_keepActivityDays)));
+        int locks = await Step("old lockout counts", () => _accounts.Throttle.Sweep());
+        int bans = await Step("old blocks", () => _accounts.Bans.RemoveEnded(now - _banMemory, now));
+        int unverified = await Step("accounts never confirmed", () => Unverified(now.AddDays(-_unverifiedDays)));
+        int readings = await Step("old readings", () => _readings.RemoveBefore(now.AddDays(-_keepReadingsDays)));
+        int online = await Step("old online records", () => _links.RemoveBefore(now.AddDays(-_keepLinksDays)));
+        return new CleanedUp(sessions, links, addresses, activity, locks, bans, unverified, readings, online);
+    }
+
+    /// <summary>Accounts made before then whose address was never confirmed: deleted as a person deletes their own.</summary>
+    private async Task<int> Unverified(DateTimeOffset before)
+    {
+        IReadOnlyList<User> users = await _accounts.Users.Unverified(before, UnverifiedPerRun);
+        foreach (User u in users)
+        {
+            await _wipe.Wipe(u);
+        }
+
+        return users.Count;
+    }
+
+    /// <summary>One step: a fault is said in the log and counts as nothing taken; the next step still runs.</summary>
+    private async Task<int> Step(string what, Func<Task<int>> step)
+    {
+        try
+        {
+            return await step();
+        }
+        catch (Exception e)
+        {
+            _log.LogError(e, "clean-up: {What} failed", what);
+            return 0;
+        }
     }
 }
 

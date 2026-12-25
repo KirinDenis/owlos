@@ -379,6 +379,11 @@ function makeAdd(cat) {
       ? h("button", { type: "button", class: "btn btn-primary" }, icon("usb"), " Set it up over USB")
       : null;
     usb?.addEventListener("click", async () => {
+      // a double click opens one dialog: the second click comes while the first loads it
+      if (usb.disabled) {
+        return;
+      }
+      usb.disabled = true;
       const { setUpOverUsb } = await import("../usb/setup.js");
       // one dialog at a time: the USB one opens once this one has gone
       el.addEventListener("hidden.bs.modal", () => setUpOverUsb({ thing: added.thing, line: added.setupLine, chips: cat.chips, signer: added.signer }), { once: true });

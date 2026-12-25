@@ -3,11 +3,14 @@ namespace Owlos.Protocol;
 /// <summary>
 /// ACK (docs/PROTOCOL.md 5): the seq of the packet acknowledged, and More by
 /// what it acknowledges - a START's status, a DATA's next chunk, a DONE's
-/// result, a REPORT's open wishes.
+/// result, a REPORT's open wishes, a PING's server clock.
 /// </summary>
 public sealed record Ack(uint Acked, byte[] More)
 {
     public static Ack Of(uint acked) => new(acked, Array.Empty<byte>());
+
+    /// <summary>A PING's: the server's clock (Unix ms), as WELCOME's - the controller's own drifts in a long session.</summary>
+    public static Ack Clock(uint acked, DateTimeOffset now) => new(acked, new WireWriter().U64((ulong)now.ToUnixTimeMilliseconds()).ToArray());
 
     public static Ack Status(uint acked, StartStatus status) => new(acked, new[] { (byte)status });
 

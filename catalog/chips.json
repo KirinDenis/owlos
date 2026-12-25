@@ -32,8 +32,8 @@
         { "pins": "0", "note": "a strapping pin: low at reset starts the boot loader (the BOOT button)" },
         { "pins": "45", "note": "a strapping pin: sets the flash voltage at reset" },
         { "pins": "46", "note": "a strapping pin: sets the boot mode at reset" },
-        { "pins": "19, 20", "note": "the native USB port (D-, D+): using them ends the USB console" },
-        { "pins": "43, 44", "note": "the serial console (TX, RX)" }
+        { "pins": "19, 20", "note": "the native USB port (D-, D+): OWLOS has no console on it - an S2 is set up over USB through a USB-serial chip on 43, 44" },
+        { "pins": "43, 44", "note": "the serial console (TX, RX): the only one an S2 has in OWLOS" }
       ]
     },
     {

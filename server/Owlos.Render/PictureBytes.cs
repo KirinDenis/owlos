@@ -27,6 +27,7 @@ internal static class PictureBytes
         w.U8(Byte(picture.Columns)).U8(Byte(picture.Rows));
         w.U64((ulong)LocalSeconds(picture.Local)).I32(picture.Offset);
         w.U8(picture.Online ? (byte)1 : (byte)2).Str8(Words(picture.Name));
+        // what the C holds; a display is given no dashboard of more (SetScreen, SaveDashboard): one kept from before is cut here
         int count = Math.Min(picture.Tiles.Count, BuiltScreens.MaxTiles);
         w.U8((byte)count);
         for (int i = 0; i < count; i++)

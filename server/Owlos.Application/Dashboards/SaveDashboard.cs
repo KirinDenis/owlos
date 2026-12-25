@@ -7,17 +7,20 @@ namespace Owlos.Application;
 /// PUT /api/dashboards/{id} {name, columns, tiles}: the whole dashboard, kept
 /// only when it keeps the rules (DashboardCheck) - else 400 bad_dashboard with
 /// the first problem. Every tile's value must be one of my controllers' now.
+/// One a display shows keeps to what a display lays out (BuiltScreens.MaxTiles).
 /// </summary>
 public sealed class SaveDashboard
 {
     private readonly Accounts _accounts;
     private readonly IDashboards _dashboards;
+    private readonly IScreens _screens;
     private readonly ThingsOptions _options;
 
-    public SaveDashboard(Accounts accounts, IDashboards dashboards, IOptions<ThingsOptions> options)
+    public SaveDashboard(Accounts accounts, IDashboards dashboards, IScreens screens, IOptions<ThingsOptions> options)
     {
         _accounts = accounts;
         _dashboards = dashboards;
+        _screens = screens;
         _options = options.Value;
     }
 
@@ -35,6 +38,12 @@ public sealed class SaveDashboard
         if (!c.Ok)
         {
             return DashboardViews.Bad(c.Problem!);
+        }
+
+        if (c.Tiles.Count > BuiltScreens.MaxTiles && await _screens.Showing(d.Id) > 0)
+        {
+            return DashboardViews.Bad($"A display shows this dashboard, and a display lays out {BuiltScreens.MaxTiles} tiles at most: " +
+                                      $"keep it to {BuiltScreens.MaxTiles}, or show another on the display first.");
         }
 
         d.Change(c.Name, c.Columns, c.Tiles, _accounts.Now);

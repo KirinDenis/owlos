@@ -17,6 +17,9 @@ CONFIG_FREERTOS_HZ=1000
 
 # A transfer's window is 8 datagrams of up to 1400 bytes: room for it, and for a PING's answer beside it.
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=16
+# On a way narrower than 1428 bytes (WireGuard, LTE, a tunnel over PPPoE) a datagram of 1400 comes in two
+# fragments: the board puts them together again, or pictures, firmware and big wirings never arrive.
+CONFIG_LWIP_IP4_REASSEMBLY=y
 
 # No Bluetooth: its memory is the frames' and the devices'.
 CONFIG_BT_ENABLED=n

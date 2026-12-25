@@ -18,6 +18,8 @@ public sealed class FakeFirmwareBuilder : IFirmwareBuilder
     private readonly Dictionary<string, long> _kept = [];
     private readonly Dictionary<string, byte[]> _apps = [];
     private readonly Dictionary<Guid, StringBuilder> _logs = [];
+    // each key asked for: its chip and screens, as the real builder keeps them under inputs\\KEY.h
+    private readonly Dictionary<string, (string Chip, string Screens)> _asked = [];
     private TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public string? Why { get; set; }
@@ -32,11 +34,33 @@ public sealed class FakeFirmwareBuilder : IFirmwareBuilder
 
     public FirmwareInputs Take(string chip, string screens)
     {
+        FirmwareInputs inputs = Inputs(chip, screens);
         lock (_lock)
         {
             Screens.Add(screens);
+            _asked[inputs.Key] = (chip, screens);
         }
 
+        return inputs;
+    }
+
+    public FirmwareInputs? Again(FirmwareBuild build)
+    {
+        lock (_lock)
+        {
+            if (!_asked.TryGetValue(build.Key, out (string Chip, string Screens) a))
+            {
+                return null;
+            }
+
+            FirmwareInputs inputs = Inputs(a.Chip, a.Screens);
+            _asked[inputs.Key] = a;
+            return inputs;
+        }
+    }
+
+    private FirmwareInputs Inputs(string chip, string screens)
+    {
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{Sources}\n{chip}\n{screens}"))).ToLowerInvariant();
         return new FirmwareInputs(key, "0.1.0+" + FirmwareBuild.IdOf(key), "0123456789abcdef0123456789abcdef01234567", false);
     }
@@ -65,6 +89,51 @@ public sealed class FakeFirmwareBuilder : IFirmwareBuilder
         {
             _kept.Remove(key);
             _apps.Remove(key);
+        }
+    }
+
+    /// <summary>What the last clean-up was given: the keys it kept and its time.</summary>
+    public (IReadOnlySet<string> Keep, DateTimeOffset Before)? Forgot { get; private set; }
+
+    /// <summary>The clean-up: its files have no times here, so every firmware of a key not kept goes.</summary>
+    public int Forget(IReadOnlySet<string> keep, DateTimeOffset before)
+    {
+        lock (_lock)
+        {
+            Forgot = (keep, before);
+            List<string> old = _kept.Keys.Where(k => !keep.Contains(k)).ToList();
+            foreach (string k in old)
+            {
+                _kept.Remove(k);
+                _apps.Remove(k);
+            }
+
+            return old.Count;
+        }
+    }
+
+    /// <summary>What the last wipe was given: the builds whose logs went, and the keys whose firmware and screens went.</summary>
+    public (IReadOnlyCollection<Guid> Builds, IReadOnlyCollection<string> Keys)? Wiped { get; private set; }
+
+    public int Wipe(IReadOnlyCollection<Guid> builds, IReadOnlyCollection<string> keys)
+    {
+        lock (_lock)
+        {
+            Wiped = (builds, keys);
+            int gone = 0;
+            foreach (string k in keys)
+            {
+                gone += _kept.Remove(k) ? 1 : 0;
+                _apps.Remove(k);
+                gone += _asked.Remove(k) ? 1 : 0;
+            }
+
+            foreach (Guid id in builds)
+            {
+                gone += _logs.Remove(id) ? 1 : 0;
+            }
+
+            return gone;
         }
     }
 

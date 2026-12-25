@@ -119,6 +119,11 @@ public sealed class BlockUser
             await _accounts.Users.Update(u);
             await _accounts.Sessions.RemoveAllOf(id);
             await _accounts.Bans.Add(new Ban(_accounts.NewId(), BanKind.Account, id.ToString(), reason, 1, _accounts.Now, null, null));
+            // Its controllers online now go too: a HELLO is refused from here on, a session already open would go on without this.
+            foreach (Thing t in await _accounts.Things.ListOf(id))
+            {
+                _accounts.Live.Publish(new LiveEvent(LiveKind.Refused, id, t.Id, "", "", "", _accounts.Now));
+            }
         }
 
         await AdminViews.Log(_accounts, admin, caller, "block", $"{id}: {reason}");
@@ -208,10 +213,12 @@ public sealed class MarkVerified
 public sealed class AdminDeleteUser
 {
     private readonly Accounts _accounts;
+    private readonly AccountWipe _wipe;
 
-    public AdminDeleteUser(Accounts accounts)
+    public AdminDeleteUser(Accounts accounts, AccountWipe wipe)
     {
         _accounts = accounts;
+        _wipe = wipe;
     }
 
     public async Task<Result<Done>> Handle(Authed admin, Guid id, Caller caller)
@@ -227,7 +234,7 @@ public sealed class AdminDeleteUser
             return Result<Done>.Fail(Errors.Conflict, "Remove the admin rights first.");
         }
 
-        await DeleteAccount.Wipe(_accounts, u);
+        await _wipe.Wipe(u);
         await AdminViews.Log(_accounts, admin, caller, "delete", id.ToString());
         return Done.Ok;
     }
@@ -343,9 +350,9 @@ public sealed class BlockAddress
             return Result<Ban>.Fail(Errors.Conflict, "That address is on the guard's allow-list: it is never blocked.");
         }
 
-        if (address == caller.Address)
+        if (Accounts.Network(address) == Accounts.Network(caller.Address))
         {
-            return Result<Ban>.Fail(Errors.Conflict, "That is your own address.");
+            return Result<Ban>.Fail(Errors.Conflict, "That is your own address, or one in your /64: an IPv6 address is blocked with its whole /64.");
         }
 
         Ban ban = await _guard.Block(address, hours == 0 ? null : TimeSpan.FromHours(hours), "by hand: " + reason);
@@ -493,7 +500,7 @@ public sealed class CreateAdmin
         if (u is null)
         {
             password = Convert.ToBase64String(_accounts.Random.Bytes(15)).Replace('+', 'x').Replace('/', 'y');
-            u = User.Register(_accounts.NewId(), key, "Admin", _accounts.Hasher.Hash(password), _accounts.Now);
+            u = User.Register(_accounts.NewId(), key, "Admin", await _accounts.Hasher.Hash(password), _accounts.Now);
             u.MarkVerified();
             if (!await _accounts.Users.Add(u))
             {

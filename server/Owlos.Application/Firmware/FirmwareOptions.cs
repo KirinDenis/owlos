@@ -34,6 +34,10 @@ public sealed class FirmwareOptions
     /// <summary>Builds that may wait at once, everyone's.</summary>
     [Range(1, 10000)]
     public int Queue { get; set; } = 20;
+
+    /// <summary>A built firmware, its screens and its log go once no build has started or taken it for this many days (ForgetOldBuilds).</summary>
+    [Range(1, 3650)]
+    public int KeepDays { get; set; } = 30;
 }
 
 public sealed class FirmwareOptionsCheck : IValidateOptions<FirmwareOptions>

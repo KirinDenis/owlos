@@ -7,7 +7,7 @@ namespace Owlos.Tests;
 /// <summary>
 /// The server's firmware key (README.md 6, docs/PROTOCOL.md 12): made from the pepper, the same for the same pepper. The
 /// tests' pepper (0..31) gives the key of the vector firmware/pc/test.c checks with the boards' C: what .NET signs, a board
-/// takes, and a byte changed it does not.
+/// takes, and a byte changed it does not. And what is signed, the same digest in both: for one controller alone.
 /// </summary>
 public class FirmwareSignerTests
 {
@@ -20,6 +20,12 @@ public class FirmwareSignerTests
     /// <summary>The vector's firmware: 1000 bytes, i * 7 + 3.</summary>
     private static byte[] VectorFirmware() => Enumerable.Range(0, 1000).Select(i => (byte)(i * 7 + 3)).ToArray();
 
+    /// <summary>The vector's controller: its id's 16 bytes 0..15, as HELLO carries it.</summary>
+    private static readonly Guid VectorController = Guid.Parse("00010203-0405-0607-0809-0a0b0c0d0e0f");
+
+    /// <summary>SHA-256 of "OWLOS firmware", those 16 bytes and the firmware's SHA-256: firmware/pc/test.c has it too.</summary>
+    private const string VectorDigest = "cb4a9aaf503f3978e6b36572e0e1a8d9cd7d07aeaeeb7596efee6474e43a9b55";
+
     [Fact]
     public void The_key_of_the_tests_pepper_is_the_one_the_boards_C_checks()
     {
@@ -29,7 +35,33 @@ public class FirmwareSignerTests
         Assert.Equal("f3cbc3005f2d7485e84f3b82cffa1448", Convert.ToHexString(SHA256.HashData(signer.PublicKey)[..16]).ToLowerInvariant());
         Assert.Equal("1e9bc38cbf860b9ec31918b065f9b52476c549a782e0e7990bed8ce3868d2371",
                      Convert.ToHexString(SHA256.HashData(VectorFirmware())).ToLowerInvariant());
-        Assert.True(BoardClient.Holds(signer.PublicKey, VectorFirmware(), Convert.FromHexString(VectorSignature)));
+        Assert.True(BoardClient.HoldsOver(signer.PublicKey, SHA256.HashData(VectorFirmware()), Convert.FromHexString(VectorSignature)));
+    }
+
+    [Fact]
+    public void A_firmware_is_signed_for_one_controller_and_holds_on_no_other()
+    {
+        Assert.Equal(VectorDigest, Convert.ToHexString(Owlos.Protocol.FirmwareSignature.Digest(VectorController, VectorFirmware())).ToLowerInvariant());
+        using FirmwareSigner signer = new FirmwareSigner(Harness.KeysOf(Harness.Pepper));
+        byte[] signature = signer.Sign(VectorFirmware(), VectorController);
+        Assert.True(BoardClient.Holds(signer.PublicKey, VectorController, VectorFirmware(), signature));
+        Assert.False(BoardClient.Holds(signer.PublicKey, Guid.NewGuid(), VectorFirmware(), signature));
+        Assert.False(BoardClient.HoldsOver(signer.PublicKey, SHA256.HashData(VectorFirmware()), signature));   // never the bare hash
+    }
+
+    [Theory]
+    [InlineData("0.0.9", "0.1.0", true)]
+    [InlineData("0.1.0+3fa2c1d09e8b", "0.1.1", true)]
+    [InlineData("0.9.0", "0.10.0", true)]                                    // numbers, not letters
+    [InlineData("0.1.0+3fa2c1d09e8b", "0.1.0+0123456789ab", false)]          // two builds of one OWLOS
+    [InlineData("0.1.0", "0.1.0-fake", false)]
+    [InlineData("0.2.0", "0.1.9", false)]
+    [InlineData("1", "0.9.9", false)]
+    [InlineData("owlos", "0.1.0", false)]                                     // no number: never older
+    [InlineData("0.1.0", "", false)]
+    public void An_older_owlos_is_older_by_its_numbers(string a, string b, bool older)
+    {
+        Assert.Equal(older, Owlos.Protocol.FirmwareSignature.Older(a, b));
     }
 
     [Fact]
@@ -37,14 +69,14 @@ public class FirmwareSignerTests
     {
         using FirmwareSigner signer = new FirmwareSigner(Harness.KeysOf(Harness.Pepper));
         byte[] firmware = BoardClient.Image("0.1.0+0123456789ab", 50_000);
-        byte[] signature = signer.Sign(firmware);
+        byte[] signature = signer.Sign(firmware, VectorController);
         Assert.Equal(64, signature.Length);
-        Assert.True(BoardClient.Holds(signer.PublicKey, firmware, signature));
+        Assert.True(BoardClient.Holds(signer.PublicKey, VectorController, firmware, signature));
         firmware[40_000] ^= 1;
-        Assert.False(BoardClient.Holds(signer.PublicKey, firmware, signature));
+        Assert.False(BoardClient.Holds(signer.PublicKey, VectorController, firmware, signature));
         firmware[40_000] ^= 1;
         signature[5] ^= 0x10;
-        Assert.False(BoardClient.Holds(signer.PublicKey, firmware, signature));
+        Assert.False(BoardClient.Holds(signer.PublicKey, VectorController, firmware, signature));
     }
 
     [Fact]
@@ -58,7 +90,7 @@ public class FirmwareSignerTests
         Assert.Equal(first.Fingerprint, again.Fingerprint);
         Assert.NotEqual(first.Fingerprint, another.Fingerprint);
         byte[] firmware = BoardClient.Image("0.1.0", 2_000);
-        Assert.False(BoardClient.Holds(first.PublicKey, firmware, another.Sign(firmware)));
+        Assert.False(BoardClient.Holds(first.PublicKey, VectorController, firmware, another.Sign(firmware, VectorController)));
         Assert.Equal(22, first.Fingerprint.Length);
         Assert.Equal(first.Fingerprint, FirmwareSigner.FingerprintOf(first.PublicKey));
     }

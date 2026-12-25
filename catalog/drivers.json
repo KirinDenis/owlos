@@ -213,6 +213,26 @@
       "values": [ { "name": "brightness", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
     },
     {
+      "id": "st7796", "kind": "display", "title": "ST7796 colour display, 320x480 (SPI)",
+      "pins": [
+        { "role": "sclk", "title": "SCK", "can": ["out"], "bus": "spi" },
+        { "role": "mosi", "title": "MOSI (SDA, DIN)", "can": ["out"], "bus": "spi" },
+        { "role": "cs", "title": "CS", "can": ["out"] },
+        { "role": "dc", "title": "DC (RS)", "can": ["out"] },
+        { "role": "rst", "title": "RESET", "can": ["out"], "optional": true },
+        { "role": "bl", "title": "Backlight", "can": ["out", "pwm"], "optional": true }
+      ],
+      "options": [
+        { "key": "width", "title": "Width", "default": 480, "min": 16, "max": 480 },
+        { "key": "height", "title": "Height", "default": 320, "min": 16, "max": 480 },
+        { "key": "rotation", "title": "Rotation", "default": 1, "values": [ { "value": 0, "title": "0" }, { "value": 1, "title": "90" }, { "value": 2, "title": "180" }, { "value": 3, "title": "270" } ] },
+        { "key": "invert", "title": "Invert colours (IPS panels)", "default": 0, "values": [ { "value": 0, "title": "no" }, { "value": 1, "title": "yes" } ] },
+        { "key": "bgr", "title": "Colour order", "default": 1, "values": [ { "value": 0, "title": "RGB" }, { "value": 1, "title": "BGR" } ] },
+        { "key": "mhz", "title": "SPI clock (MHz)", "default": 40, "min": 1, "max": 80 }
+      ],
+      "values": [ { "name": "brightness", "title": "Brightness", "type": "int", "unit": "%", "access": "write", "min": 0, "max": 100 } ]
+    },
+    {
       "id": "st7789", "kind": "display", "title": "ST7789 colour display, 240x240 or 240x320 (SPI)",
       "pins": [
         { "role": "sclk", "title": "SCK (SCL)", "can": ["out"], "bus": "spi" },

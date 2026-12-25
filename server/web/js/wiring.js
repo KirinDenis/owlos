@@ -280,7 +280,13 @@ export function mountWiring(section, { thingId, cat, onSaved }) {
       return;
     }
 
-    const devices = wiring.devices.filter((_, j) => j !== i).map(toRequest);
+    // by its id, in the wiring as it is now: one changed while the question was open has another device at that place
+    if (!wiring.devices.some((x) => x.id === d.id)) {
+      say(`${devName(d)} is not in the wiring any more.`);
+      return;
+    }
+
+    const devices = wiring.devices.filter((x) => x.id !== d.id).map(toRequest);
     await saveAll(devices, wiring.chip, `${devName(d)} is removed from the wiring.`, null);
   }
 
@@ -304,11 +310,11 @@ export function mountWiring(section, { thingId, cat, onSaved }) {
       });
     }
 
-    current = deviceForm(index === null ? null : wiring.devices[index], index);
+    current = deviceForm(index === null ? null : wiring.devices[index]);
     dlg.open();
   }
 
-  function deviceForm(existing, index) {
+  function deviceForm(existing) {
     const controls = new Map();
     const general = h("div", { class: "alert alert-danger d-none", role: "alert" });
     const fieldsBox = h("div");
@@ -540,7 +546,15 @@ export function mountWiring(section, { thingId, cat, onSaved }) {
       const request = { id, driver: drv.id, title: title || null, place, pins, options };
       const devices = wiring.devices.map(toRequest);
       if (editing) {
-        devices[index] = request;
+        // by its id, in the wiring as it is now: one changed while the dialog was open has another device at its old place
+        const at = wiring.devices.findIndex((x) => x.id === existing.id);
+        if (at < 0) {
+          fill(general, `${devName(existing)} is not in the wiring any more: close this, and add it again if it is wanted.`);
+          general.classList.remove("d-none");
+          return;
+        }
+
+        devices[at] = request;
       } else {
         devices.push(request);
       }

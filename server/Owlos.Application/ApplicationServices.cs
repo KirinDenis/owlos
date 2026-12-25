@@ -53,6 +53,7 @@ public static class ApplicationServices
         services.AddSingleton<ListSessions>();
         services.AddSingleton<EndSession>();
         services.AddSingleton<ExportData>();
+        services.AddSingleton<AccountWipe>();
         services.AddSingleton<DeleteAccount>();
 
         services.AddSingleton<ListUsers>();
@@ -107,6 +108,7 @@ public static class ApplicationServices
 
         // The firmware the server builds (docs/ARCHITECTURE.md 11.4), one at a time; IFirmwareBuilder is Infrastructure's.
         services.AddSingleton<FirmwareQueue>();
+        services.AddSingleton<ForgetOldBuilds>();
 
         // The displays' pictures (docs/ARCHITECTURE.md 8): drawn here, kept in memory; IScreenPainter is Owlos.Render's.
         services.AddSingleton<ScreenFrames>();

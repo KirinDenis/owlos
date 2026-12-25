@@ -23,6 +23,18 @@ const SET_UP_FIRST = "set it up over USB first (Settings, Make a new key), then 
 /* the board's no without its "OWLOS ERR " (firmware/main/console.c) */
 const saidNo = (answer) => answer.slice("OWLOS ERR ".length);
 
+/* An ESP32-S2 has no USB JTAG/serial, and OWLOS no console on its own USB (firmware/main/console.c): a board on
+ * that port could take the firmware, but never its WiFi and its setup line - so it is not written at all. */
+const NO_S2_CONSOLE = "This ESP32-S2 is on the chip's own USB port, and OWLOS on an S2 answers only on its serial pins: " +
+  "it cannot be set up over this cable. Use a board with a USB-serial chip (CP210x, CH340), " +
+  "or a USB-serial adapter on its pins 43 (TX) and 44 (RX).";
+
+/* Espressif's own vendor id: the chip's own USB, not a USB-serial chip in front of it */
+function onOwnUsb(port) {
+  const info = port.getInfo ? port.getInfo() : {};
+  return info.usbVendorId === 0x303a;
+}
+
 const WIFI_WORDS = {
   connected: "on the WiFi",
   joining: "joining the WiFi",
@@ -67,6 +79,7 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
   let mac = "";
   let busy = false;                                    // writing: the dialog stays until it is done
   let closed = false;
+  let stepsShown = 0;                                  // counts the steps shown: a step's own loop goes on only while it is on show
   const logged = [];
 
   function say(text) {
@@ -93,6 +106,7 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
   }
 
   function step(n) {
+    stepsShown++;
     [...steps.children].forEach((li, i) => {
       li.classList.toggle("is-done", i < n);
       if (i === n) {
@@ -130,6 +144,15 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
       link = null;
       await l.close();
     }
+  }
+
+  /* false when the dialog was closed while a step waited: that step goes no further, and the board is let go */
+  async function stillOpen() {
+    if (closed) {
+      await letGoOfLink();
+      return false;
+    }
+    return true;
   }
 
   /* the step stops here, the board let go: the words say why, and Connect can be pressed again */
@@ -170,6 +193,9 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
       }
       return;
     }
+    if (closed) {
+      return;
+    }
     await ask(go);
   }
 
@@ -182,7 +208,12 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
       await link.open();
       who = await link.hello(4);
     } catch (e) {
-      await stopHere(go, e.message);
+      if (await stillOpen()) {
+        await stopHere(go, e.message);
+      }
+      return;
+    }
+    if (!(await stillOpen())) {
       return;
     }
     let chip = "";
@@ -193,14 +224,23 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
       if (writeOnly && !(await isThisOne(go))) {
         return;
       }
+      if (!(await stillOpen())) {
+        return;
+      }
     } else if (writeOnly) {
       await stopHere(go, `No OWLOS on this board yet, so it has no WiFi and no setup line: ${SET_UP_FIRST}`);
       return;
     } else {
       await letGoOfLink();
+      if (closed) {
+        return;
+      }
       tell("No OWLOS on it: asking its chip...");
       try {
         const rom = await detect(port, say);
+        if (closed) {
+          return;
+        }
         mac = rom.mac;
         const known = chips.find((c) => !c.partner && c.title === rom.name);
         if (!known) {
@@ -209,9 +249,15 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
           return;
         }
         chip = known.id;
+        if (chip === "esp32s2" && onOwnUsb(port)) {
+          await stopHere(go, NO_S2_CONSOLE);
+          return;
+        }
       } catch (e) {
-        await stopHere(go, "The board did not answer. Hold its BOOT button down, press RESET (EN) once, let BOOT go, then Connect again. " +
-          `(${e.message})`);
+        if (!closed) {
+          await stopHere(go, "The board did not answer. Hold its BOOT button down, press RESET (EN) once, let BOOT go, then Connect again. " +
+            `(${e.message})`);
+        }
         return;
       }
     }
@@ -221,6 +267,9 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
   /* only the firmware goes on: the board must be the one set up as this controller, or another's screens go on it */
   async function isThisOne(go) {
     const c = await link.config();
+    if (closed) {
+      return false;
+    }
     const mine = thing.id.replace(/-/g, "").toLowerCase();
     if (c && c.id && c.id.toLowerCase() !== mine) {
       await stopHere(go, `This board is set up as another controller, not ${thing.name}: plug in ${thing.name}'s own board.`);
@@ -256,6 +305,9 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
     try {
       fw = build ? await firmwareFor(chip, `/api/builds/${build.id}`) : await firmwareFor(chip);
     } catch (e) {
+      if (!(await stillOpen())) {
+        return;
+      }
       if (who && e.missing && !writeOnly) {
         fill(content, other, h("p", null, `It runs OWLOS ${who.version}. The panel has no firmware of its own for the ${title} to offer, so it keeps that.`));
         buttons(button("Go on", true, () => wifiStep()));
@@ -267,6 +319,9 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
       return;
     }
 
+    if (!(await stillOpen())) {
+      return;
+    }
     const size = fmt.bytes(fw.bytes);
     if (writeOnly) {
       const same = who.version === fw.version;
@@ -304,7 +359,11 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
   }
 
   async function write(fw, erase) {
+    if (busy || closed) {
+      return;                                          // pressed twice: the first press writes; or pressed as the dialog went
+    }
     busy = true;
+    buttons();                                         // at once: a second press finds no button
     await letGoOfLink();
     const bar = h("div", { class: "progress-bar", style: "width: 0%" });
     const meter = h("div", { class: "progress", role: "progressbar", "aria-label": "Writing the firmware", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, bar);
@@ -421,7 +480,7 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
       pass.type = show.checked ? "text" : "password";
     });
     const ssidError = h("div", { class: "invalid-feedback" }, "The WiFi's name.");
-    const form = h("form", { novalidate: true },
+    const form = h("form", { id: "usb-wifi", novalidate: true },
       local ? h("p", { class: "alert alert-warning py-2" },
         `Its setup line names the server as ${host}: a board on the WiFi cannot reach this computer by that name. ` +
         "Boards:PublicHost in the server's settings gives the address it can (the server's README). It can still be sent.") : null,
@@ -435,7 +494,8 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
         h("div", { class: "form-text", id: "usb-pass-help" }, "Empty for an open network. Both go to the board over the cable, never to this server.")),
       h("div", { class: "form-check" }, show, h("label", { class: "form-check-label", for: "usb-show" }, "Show the password")));
     fill(content, form);
-    const send = button("Send to the board", true, () => form.requestSubmit());
+    // the form's own submit button, though it stands in the dialog's foot: Enter in either field sends too
+    const send = h("button", { type: "submit", form: "usb-wifi", class: "btn btn-primary" }, "Send to the board");
     buttons(send);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -475,6 +535,8 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
 
   async function onlineStep() {
     step(3);
+    const mine = stepsShown;                           // "Back to the WiFi" shows another step: this loop ends there
+    let refused = "";                                  // the WiFi's no it shows, once: its button stays put
     const wifiLine = h("li", null, "WiFi: asking the board...");
     const serverLine = h("li", null, "Server: waiting for the WiFi");
     const hint = h("p", { class: "owl-small owl-muted mb-0" });
@@ -483,9 +545,9 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
     tell("The board joins the WiFi, then calls the server.");
     const began = Date.now();
     const udpPort = line.split(" ")[2] || "";
-    while (!closed && link) {
+    while (!closed && link && mine === stepsShown) {
       const c = await link.config();
-      if (closed || !link) {
+      if (closed || !link || mine !== stepsShown) {
         return;
       }
       if (c) {
@@ -504,9 +566,12 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
           return;
         }
         if (c.wifi === "wrong_password" || c.wifi === "not_found") {
-          tell(`The board cannot join the WiFi: ${wifiWord}.`, true);
-          fill(hint, "Check the name and the password, then send them again.");
-          buttons(button("Back to the WiFi", true, () => wifiStep()));
+          if (refused !== c.wifi) {
+            refused = c.wifi;
+            tell(`The board cannot join the WiFi: ${wifiWord}.`, true);
+            fill(hint, "Check the name and the password, then send them again.");
+            buttons(button("Back to the WiFi", true, () => wifiStep()));
+          }
         } else if (Date.now() - began > 45000 && c.wifi === "connected" && c.stage === "hello") {
           fill(hint, `It is on the WiFi, and the server does not answer it. Is UDP port ${udpPort} open in this computer's firewall, ` +
             "and is the address in its setup line one the WiFi can reach?");
@@ -520,7 +585,10 @@ export function setUpOverUsb({ thing, line = "", chips, onPage = false, build = 
     if (busy) {
       e.preventDefault();                              // a write cut off leaves the board dark
       tell("Writing: the dialog stays until it is done. Keep the cable in.");
+      return;
     }
+    // going: a step that waits goes no further from now on, not only once the dialog has faded out
+    closed = true;
   });
   d.el.addEventListener("hidden.bs.modal", async () => {
     closed = true;

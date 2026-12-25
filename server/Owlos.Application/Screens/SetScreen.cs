@@ -14,6 +14,9 @@ public sealed class SetScreen
     public static readonly Error NoSuchDisplay = new(Errors.NotFound, "That controller has no such display.");
     public static readonly Error NoSuchDashboard = new(Errors.NotFound, "You have no such dashboard.");
 
+    public static Error TooManyTiles(int tiles) =>
+        new(Errors.BadDashboard, $"A display lays out {BuiltScreens.MaxTiles} tiles at most: this dashboard has {tiles}. Show a smaller one, or make it smaller.");
+
     private readonly Accounts _accounts;
     private readonly Catalog _catalog;
     private readonly IScreens _screens;
@@ -63,6 +66,11 @@ public sealed class SetScreen
             if (board is null || board.OwnerId != me.User.Id)
             {
                 return NoSuchDashboard;
+            }
+
+            if (board.Tiles.Count > BuiltScreens.MaxTiles)
+            {
+                return TooManyTiles(board.Tiles.Count);
             }
         }
 

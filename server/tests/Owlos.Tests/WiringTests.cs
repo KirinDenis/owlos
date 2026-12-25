@@ -59,6 +59,23 @@ public class CatalogTests
     }
 
     [Fact]
+    public void The_e32r35t_board_is_a_wiring_that_fits_its_chip()
+    {
+        CatalogBoard b = Harness.Catalog.Board("e32r35t")!;
+        Assert.Equal("esp32", b.Chip);
+        WiringResult r = WiringCheck.Check(Harness.Catalog, b.Chip, b.Devices);
+        Assert.True(r.Ok);
+        Assert.Equal(new[] { "screen", "boot" }, r.Devices.Select(d => d.Id));
+        WiringDevice screen = r.Devices[0];
+        Assert.Equal("st7796", screen.Driver);
+        Assert.Equal(CatalogDriver.Display, Harness.Catalog.Driver("st7796")!.Kind);
+        // the HSPI pins and the backlight on 27, no reset pin: the panel's reset is the chip's EN
+        Assert.Equal(new[] { new WiringPin("sclk", 14), new WiringPin("mosi", 13), new WiringPin("cs", 15), new WiringPin("dc", 2), new WiringPin("bl", 27) },
+                     screen.Pins);
+        Assert.Contains(screen.Options, o => o.Key == "rotation" && o.Value == 1);    // 1: the measured MADCTL 0xE8 (firmware/main/screens.c)
+    }
+
+    [Fact]
     public void A_controllers_values_come_in_its_wirings_order()
     {
         // the Air Quality's room thermometer is wired before the one its board warms: the list's card heads with the room's

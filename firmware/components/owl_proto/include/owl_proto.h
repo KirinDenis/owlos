@@ -98,7 +98,11 @@ enum {
     OWL_DONE_CRC = 1,
     OWL_DONE_UNUSABLE = 2,
     OWL_DONE_UNSIGNED = 3,      // a firmware whose signature does not hold (docs/PROTOCOL.md 12)
+    OWL_DONE_OLDER = 4,         // a firmware older than the one it runs (12)
 };
+
+/** The first bytes of an ESP-IDF app, as far as the version its header names (esp_app_desc_t). */
+#define OWL_APP_HEAD 80
 
 /** The waits of a message that needs an ACK, after each of its four sends, ms. */
 extern const uint32_t owl_waits[4];
@@ -163,3 +167,22 @@ bool owl_signer_parse(const char *text, uint8_t out[OWL_SIGNER]);
 
 /** A signer's 16 bytes as their 22 characters of base64url. */
 void owl_signer_text(const uint8_t signer[OWL_SIGNER], char out[23]);
+
+/**
+ * What a firmware's signature is over (docs/PROTOCOL.md 12): the SHA-256 of "OWLOS firmware", this controller's id
+ * and the SHA-256 of all the firmware's bytes (image) - a firmware signed for one controller holds on no other.
+ */
+void owl_firmware_digest(const uint8_t id[OWL_ID], const uint8_t image[32], uint8_t out[32]);
+
+/**
+ * The version an ESP-IDF app names in its first bytes: the image's magic, esp_app_desc_t's after the image's and its
+ * first segment's headers (at 32), its version (32 characters at 48); false when they are not an app's.
+ */
+bool owl_app_version(const uint8_t head[OWL_APP_HEAD], char out[33]);
+
+/**
+ * Whether firmware a is an older OWLOS than b (docs/PROTOCOL.md 12): the numbers of each up to a "+" or a "-"
+ * ("0.1.0+3fa2c1d09e8b" is 0, 1, 0), one by one. Two builds of one OWLOS are neither; a version that starts with
+ * no number is never older. As the server's FirmwareSignature.Older.
+ */
+bool owl_version_older(const char *a, const char *b);

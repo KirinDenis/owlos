@@ -347,23 +347,16 @@ static bool firmware_write(void *ctx, const uint8_t *bytes, size_t len)
     return ota_file != NULL && fwrite(bytes, 1, len, ota_file) == len;
 }
 
-/* the version an ESP-IDF app names in its header: esp_app_desc_t after the image's and its first segment's
-   headers - its magic at 32, its version at 48 */
+/* the version an ESP-IDF app names in its header (owl_app_version) */
 static bool image_version(const char *path, char out[33])
 {
-    uint8_t head[80];
+    uint8_t head[OWL_APP_HEAD];
     FILE *f = fopen(path, "rb");
     size_t n = f != NULL ? fread(head, 1, sizeof head, f) : 0;
     if (f != NULL) {
         fclose(f);
     }
-    static const uint8_t magic[4] = {0x32, 0x54, 0xCD, 0xAB};
-    if (n < 80 || head[0] != 0xE9 || memcmp(head + 32, magic, 4) != 0) {
-        return false;
-    }
-    memcpy(out, head + 48, 32);
-    out[32] = 0;
-    return out[0] != 0;
+    return n == sizeof head && owl_app_version(head, out);
 }
 
 static uint8_t firmware_end(void *ctx, bool keep)
@@ -404,6 +397,7 @@ static void restart(void *ctx)
     restarts++;
     link_.boot = boot_count;
     link_.reset = 3;                        // ESP_RST_SW
+    link_.hello_count = 0;                  // a new boot counts its HELLOs from 0, as owl_link_init does on the chip
     owl_link_start(&link_, now_ms());
 }
 

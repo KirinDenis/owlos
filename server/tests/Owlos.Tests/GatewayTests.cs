@@ -1,8 +1,11 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using Owlos.Application;
 using Owlos.Domain;
 using Owlos.FakeBoard;
 using Owlos.Protocol;
+using Owlos.Server.Boards;
 
 namespace Owlos.Tests;
 
@@ -197,6 +200,41 @@ public class GatewaySessionTests
     }
 
     [Fact]
+    public async Task Blocking_the_owner_ends_the_board_s_session_and_its_next_hello_is_refused()
+    {
+        await using GatewayRig rig = await GatewayRig.Start();
+        (ThingWithToken t, SetupLine line) = await rig.Enrol();
+        BoardClient board = rig.Board(line);
+        Assert.True(await board.Until(b => b.Reports >= 1, GatewayRig.Wait));
+        (Authed admin, byte[] _) = await rig.H.Admin();
+        Assert.True((await new BlockUser(rig.H.A).Handle(admin, rig.Me.User.Id, new BlockRequest("spam"), rig.H.Caller)).Ok);
+        Assert.True(await board.Until(b => b.Stage == BoardStage.Stopped, GatewayRig.Wait));
+        Assert.Equal(ErrorCode.Refused, board.LastError);
+        Assert.True(await GatewayRig.Until(() => rig.LinksOf(t.Thing.Id).Single().EndReason == LinkEnd.Dropped));
+        Assert.Equal(0, rig.Gateway.Table.Count);
+
+        // It starts again: its HELLO is refused (a plain ERROR, believed for the HELLO's nonce it says back).
+        BoardClient again = rig.Board(line, boot: 2);
+        Assert.True(await again.Until(b => b.Stage == BoardStage.Stopped, GatewayRig.Wait));
+        Assert.Equal(ErrorCode.Refused, again.LastError);
+        Assert.Equal(0, rig.Gateway.Table.Count);
+    }
+
+    [Fact]
+    public async Task Deleting_the_account_ends_the_board_s_session_at_once()
+    {
+        await using GatewayRig rig = await GatewayRig.Start();
+        (ThingWithToken t, SetupLine line) = await rig.Enrol();
+        BoardClient board = rig.Board(line);
+        Assert.True(await board.Until(b => b.Reports >= 1, GatewayRig.Wait));
+        await rig.H.AccountWipe().Wipe((await rig.H.Users.ById(rig.Me.User.Id))!);
+        Assert.True(await board.Until(b => b.Stage == BoardStage.Stopped, GatewayRig.Wait));
+        Assert.Equal(ErrorCode.UnknownController, board.LastError);
+        Assert.True(await GatewayRig.Until(() => rig.Gateway.Table.Count == 0));
+        Assert.Null(await rig.H.Things.ById(t.Thing.Id));
+    }
+
+    [Fact]
     public async Task After_the_server_starts_again_a_board_hears_no_session_and_says_hello_at_once()
     {
         await using GatewayRig rig = await GatewayRig.Start();
@@ -261,6 +299,152 @@ public class GatewayMeshTests
         Assert.True(set.Ok, set.Error?.Code);
         Assert.True(await child.Until(b => b.Get("relay1", "on")?.Bool == true, GatewayRig.Wait));
         Assert.False(gateway.Get("relay1", "on")!.Value.Bool);                 // the gateway's own relay stays as it was
+    }
+
+    [Fact]
+    public async Task A_child_s_hello_through_a_gateway_counts_against_the_gateway_s_address()
+    {
+        // two HELLOs a minute from one address: the gateway's own, and one child's
+        await using GatewayRig rig = await GatewayRig.Start(hellosPerMinute: 2);
+        (_, SetupLine gl) = await rig.Enrol("Hall");
+        (_, SetupLine first) = await rig.Enrol("Shed");
+        (_, SetupLine second) = await rig.Enrol("Garage");
+        BoardClient gateway = rig.Board(gl, mac: 1);
+        Assert.True(await gateway.Until(b => b.Welcomes >= 1, GatewayRig.Wait));
+        BoardClient shed = gateway.Child(first, BoardSetup.Esp32(2));
+        GatewayRig.Usual(shed);
+        rig.Start(shed);
+        Assert.True(await shed.Until(b => b.Welcomes >= 1, GatewayRig.Wait));
+        BoardClient garage = gateway.Child(second, BoardSetup.Esp32(3));
+        GatewayRig.Usual(garage);
+        rig.Start(garage);
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, garage.Welcomes);                                         // the third HELLO of the minute is not answered
+    }
+
+    [Fact]
+    public async Task A_flood_from_a_board_s_own_address_does_not_cut_its_session_off()
+    {
+        // five packets a second from one address outside a session; the flood comes from 127.0.0.1, the board's own address
+        await using GatewayRig rig = await GatewayRig.Start(packetsPerSecond: 5);
+        (_, SetupLine line) = await rig.Enrol();
+        BoardClient board = rig.Board(line);
+        Assert.True(await board.Until(b => b.Pings >= 1, GatewayRig.Wait));
+        using UdpClient junk = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        IPEndPoint server = new IPEndPoint(IPAddress.Loopback, rig.Port);
+        byte[] forBoard = Junk(board.Session);
+        byte[] forNobody = Junk((ushort)(board.Session ^ 0x5555));
+        using CancellationTokenSource stop = new CancellationTokenSource();
+        Task flood = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                for (int i = 0; i < 10; i++)
+                {
+                    await junk.SendAsync(forBoard, server);
+                    await junk.SendAsync(forNobody, server);
+                }
+
+                await Task.Delay(20);
+            }
+        });
+        int pings = board.Pings;
+        bool heard = await board.Until(b => b.Pings >= pings + 3, GatewayRig.Wait);
+        stop.Cancel();
+        await flood;
+        Assert.True(heard);                                                       // its PINGs are still answered
+    }
+
+    /// <summary>A packet that reads as one of ours, for a session, with a tag no key made.</summary>
+    private static byte[] Junk(ushort session)
+    {
+        byte[] p = new byte[Packets.HeaderSize + Packets.TagSize];
+        new PacketHeader(PacketType.Ping, session, 7, 0, PacketFlags.None).Write(p);
+        return p;
+    }
+}
+
+public class GatewayClockTests
+{
+    [Fact]
+    public async Task A_ping_s_ack_says_the_server_s_clock()
+    {
+        await using GatewayRig rig = await GatewayRig.Start();
+        (_, SetupLine line) = await rig.Enrol();
+        BoardClient board = rig.Board(line);
+        Assert.True(await board.Until(b => b.ServerClock is not null, GatewayRig.Wait));
+        TimeSpan off = rig.H.Clock.UtcNow - board.ServerClock!.Value;
+        Assert.InRange(off, TimeSpan.Zero, TimeSpan.FromSeconds(5));              // the rig's clock (2030), not the machine's
+    }
+}
+
+public class SessionInboxTests
+{
+    [Fact]
+    public async Task A_session_behind_drops_packets_and_ticks_never_its_news_or_its_end()
+    {
+        SessionInbox inbox = new SessionInbox(3);
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        Assert.True(inbox.Post(new TickItem(now)));
+        Assert.True(inbox.Post(new TickItem(now)));
+        Assert.True(inbox.Post(new TickItem(now)));
+        Assert.False(inbox.Post(new TickItem(now)));                               // three behind: the fourth tick is dropped
+        Assert.False(inbox.Post(new ForwardOutItem(ForwardLink.EspNow, new byte[6], new byte[4])));
+        LiveEvent key = new LiveEvent(LiveKind.Key, Guid.NewGuid(), Guid.NewGuid(), "", "", "", now);
+        Assert.True(inbox.Post(new LiveItem(key)));                               // the news is never dropped
+        Assert.True(inbox.Post(new StopItem(LinkEnd.Dropped)));                   // nor the end
+
+        using CancellationTokenSource stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        List<SessionItem> taken = new List<SessionItem>();
+        await foreach (SessionItem item in inbox.ReadAll(stop.Token))
+        {
+            taken.Add(item);
+            if (taken.Count == 1)
+            {
+                Assert.True(inbox.Post(new TickItem(now)));                       // one taken: room for one again
+                Assert.False(inbox.Post(new TickItem(now)));
+            }
+
+            if (item is StopItem)
+            {
+                inbox.Close();
+            }
+        }
+
+        Assert.Equal(new[] { "TickItem", "TickItem", "TickItem", "LiveItem", "StopItem", "TickItem" }, taken.Select(i => i.GetType().Name));
+        Assert.False(inbox.Post(new StopItem(null)));                             // closed: the session is over
+    }
+
+    [Fact]
+    public void A_wish_waiting_for_the_new_declaration_goes_to_its_own_device_in_it()
+    {
+        IReadOnlyList<DeclaredValue> before = new[]
+        {
+            new DeclaredValue("relay1", "on", ValueKind.Bool, true, ""),
+            new DeclaredValue("relay1", "state", ValueKind.Text, false, ""),
+            new DeclaredValue("dimmer1", "level", ValueKind.Int, true, "%"),
+            new DeclaredValue("gone1", "on", ValueKind.Bool, true, ""),
+        };
+        // a new wiring: a fan before the relay, the dimmer's level now a float, the last device taken out
+        IReadOnlyList<DeclaredValue> after = new[]
+        {
+            new DeclaredValue("fan1", "on", ValueKind.Bool, true, ""),
+            new DeclaredValue("fan1", "state", ValueKind.Text, false, ""),
+            new DeclaredValue("relay1", "on", ValueKind.Bool, true, ""),
+            new DeclaredValue("relay1", "state", ValueKind.Text, false, ""),
+            new DeclaredValue("dimmer1", "level", ValueKind.Float, true, "%"),
+        };
+        IReadOnlyList<ValueEntry> waiting = new[]
+        {
+            new ValueEntry(0, WireValue.OfBool(true)),
+            new ValueEntry(2, WireValue.OfInt(50)),
+            new ValueEntry(3, WireValue.OfBool(true)),
+            new ValueEntry(9, WireValue.OfBool(true)),
+        };
+        IReadOnlyList<ValueEntry> now = BoardReport.Renumber(before, after, waiting);
+        ValueEntry relay = Assert.Single(now);
+        Assert.Equal(2, relay.Number);                                             // the relay's, not the fan's 0
+        Assert.True(relay.Value.Bool);
     }
 }
 

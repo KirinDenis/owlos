@@ -116,14 +116,9 @@ public class MessageTests
     }
 
     [Fact]
-    public void A_declaration_splits_into_parts_that_fit_and_comes_back_in_any_order()
+    public void A_declaration_splits_into_parts_that_fit_and_comes_back_whole()
     {
-        List<DeclaredValue> values = new List<DeclaredValue>();
-        for (int i = 0; i < 128; i++)
-        {
-            values.Add(new DeclaredValue("device_" + (i / 4), "value_with_a_long_name_" + i, (ValueKind)(i % 4), i % 3 == 0, "unit"));
-        }
-
+        List<DeclaredValue> values = ManyValues("value_with_a_long_name_");
         IReadOnlyList<DeclarePart> parts = Declaration.Split(values, Packets.MaxBody);
         Assert.True(parts.Count > 1);
         foreach (DeclarePart p in parts)
@@ -133,18 +128,64 @@ public class MessageTests
             Assert.True(w.Length <= Packets.MaxBody);
         }
 
+        // One after another from 0, as a controller sends them; each part sent again, late, changes nothing.
         DeclarationParts collect = new DeclarationParts();
         IReadOnlyList<DeclaredValue>? whole = null;
-        foreach (DeclarePart p in parts.Reverse())
+        for (int i = 0; i < parts.Count; i++)
         {
-            DeclarePart again = Again(p.Write, DeclarePart.Read);
-            whole = collect.Add(again);
+            whole = collect.Add(Again(parts[i].Write, DeclarePart.Read));
+            if (i > 0 && whole is null)
+            {
+                Assert.Null(collect.Add(Again(parts[i - 1].Write, DeclarePart.Read)));
+            }
         }
 
         Assert.NotNull(whole);
         Assert.Equal(values, whole);
         Assert.Equal(Declaration.Crc(values), Declaration.Crc(whole!));
         Assert.Equal(values, Declaration.FromEntries(Declaration.Entries(values)));
+    }
+
+    [Fact]
+    public void A_last_part_sent_again_after_a_lost_ack_stays_out_of_the_next_declaration()
+    {
+        IReadOnlyList<DeclarePart> before = Declaration.Split(ManyValues("before_"), Packets.MaxBody);
+        List<DeclaredValue> after = ManyValues("after_");
+        IReadOnlyList<DeclarePart> next = Declaration.Split(after, Packets.MaxBody);
+        Assert.Equal(before.Count, next.Count);
+
+        DeclarationParts collect = new DeclarationParts();
+        IReadOnlyList<DeclaredValue>? whole = null;
+        foreach (DeclarePart p in before)
+        {
+            whole = collect.Add(p);
+        }
+
+        Assert.NotNull(whole);
+        // its ACK was lost: the controller sends the last part again, and the server has it after the whole one
+        Assert.Null(collect.Add(before[^1]));
+        whole = null;
+        foreach (DeclarePart p in next)
+        {
+            whole = collect.Add(p);
+            if (p != next[^1])
+            {
+                Assert.Null(whole);
+            }
+        }
+
+        Assert.Equal(after, whole);
+    }
+
+    private static List<DeclaredValue> ManyValues(string name)
+    {
+        List<DeclaredValue> values = new List<DeclaredValue>();
+        for (int i = 0; i < 128; i++)
+        {
+            values.Add(new DeclaredValue("device_" + (i / 4), name + i + "_with_a_long_name", (ValueKind)(i % 4), i % 3 == 0, "unit"));
+        }
+
+        return values;
     }
 
     [Fact]

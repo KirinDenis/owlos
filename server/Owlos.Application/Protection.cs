@@ -89,7 +89,8 @@ public static class Sign
 }
 
 /// <summary>
-/// The IP guard (README.md 3): every bad sign is points against an address;
+/// The IP guard (README.md 3): every bad sign is points against an address -
+/// an IPv6 one's whole /64, which one home or phone has (Accounts.Network);
 /// too many in the window and the address is blocked - 15 minutes, then an
 /// hour, then a day. The blocks are kept in the database (IBans), so a
 /// restart forgives nobody, and cached in memory, so asking costs nothing.
@@ -136,26 +137,27 @@ public sealed class IpGuard
     public GuardOptions Options => _options;
     public AddressList Allow => _allow;
 
-    /// <summary>At start: the blocks the database still holds.</summary>
+    /// <summary>At start: the blocks the database still holds (one kept for a single IPv6 address before blocks were by network holds its /64).</summary>
     public async Task Load()
     {
         foreach (Ban b in await _bans.Active(_clock.UtcNow, BanKind.Ip))
         {
-            _blocked[b.Target] = (b.Id, b.Until ?? DateTimeOffset.MaxValue);
+            _blocked[Accounts.Network(b.Target)] = (b.Id, b.Until ?? DateTimeOffset.MaxValue);
         }
     }
 
     public bool IsBlocked(string address, out DateTimeOffset until)
     {
         until = default;
-        if (!_blocked.TryGetValue(address, out (Guid Id, DateTimeOffset Until) b))
+        string key = Accounts.Network(address);
+        if (!_blocked.TryGetValue(key, out (Guid Id, DateTimeOffset Until) b))
         {
             return false;
         }
 
         if (b.Until <= _clock.UtcNow)
         {
-            _blocked.TryRemove(address, out _);
+            _blocked.TryRemove(key, out _);
             return false;
         }
 
@@ -171,6 +173,7 @@ public sealed class IpGuard
             return null;
         }
 
+        string key = Accounts.Network(address);
         DateTimeOffset now = _clock.UtcNow;
         int points = weight ?? Sign.Weight(sign);
         _recent.Enqueue(new Event(now, address, sign, points, Cut(where, 160), Cut(agent, 160)));
@@ -179,7 +182,7 @@ public sealed class IpGuard
             _recent.TryDequeue(out _);
         }
 
-        Counter c = _counters.GetOrAdd(address, _ => new Counter());
+        Counter c = _counters.GetOrAdd(key, _ => new Counter());
         string reason;
         lock (c)
         {
@@ -204,15 +207,15 @@ public sealed class IpGuard
         }
 
         // Blocked at once, for the shortest step: the database read below must not let more requests through.
-        _blocked[address] = (Guid.Empty, now + _options.Steps[0]);
+        _blocked[key] = (Guid.Empty, now + _options.Steps[0]);
         try
         {
-            return await Keep(address, reason, now);
+            return await Keep(key, reason, now);
         }
         catch (Exception e)
         {
             // Nobody waits for a point (Shield.Point): a fault here would be lost without this line.
-            _log.LogError(e, "guard: block of {Address} kept in memory only", address);
+            _log.LogError(e, "guard: block of {Address} kept in memory only", key);
             return null;
         }
     }
@@ -262,10 +265,11 @@ public sealed class IpGuard
     public async Task<Ban> Block(string address, TimeSpan? span, string reason)
     {
         DateTimeOffset now = _clock.UtcNow;
-        Ban ban = new Ban(Guid.CreateVersion7(now), BanKind.Ip, address, reason, 0, now, span is { } s ? now + s : null, null);
+        string key = Accounts.Network(address);
+        Ban ban = new Ban(Guid.CreateVersion7(now), BanKind.Ip, key, reason, 0, now, span is { } s ? now + s : null, null);
         await _bans.Add(ban);
-        _blocked[address] = (ban.Id, ban.Until ?? DateTimeOffset.MaxValue);
-        _log.LogWarning("guard: {Address} blocked by hand until {Until}", address, ban.Until?.ToString("u") ?? "lifted");
+        _blocked[key] = (ban.Id, ban.Until ?? DateTimeOffset.MaxValue);
+        _log.LogWarning("guard: {Address} blocked by hand until {Until}", key, ban.Until?.ToString("u") ?? "lifted");
         return ban;
     }
 
@@ -277,8 +281,9 @@ public sealed class IpGuard
         Ban? b = await _bans.Lift(id, _clock.UtcNow);
         if (b is not null && b.Kind == BanKind.Ip)
         {
-            _blocked.TryRemove(b.Target, out _);
-            _counters.TryRemove(b.Target, out _);
+            string key = Accounts.Network(b.Target);
+            _blocked.TryRemove(key, out _);
+            _counters.TryRemove(key, out _);
         }
 
         return b;

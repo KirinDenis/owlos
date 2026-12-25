@@ -63,8 +63,12 @@ public sealed class FirmwareSigner : IDisposable
     /// <summary>Its signer, what a controller is given over USB to take its firmware: 22 characters of base64url.</summary>
     public string Fingerprint { get; }
 
-    /// <summary>A firmware's signature: ECDSA over the SHA-256 of all its bytes, r and s of 32 bytes each.</summary>
-    public byte[] Sign(byte[] firmware) => _key.SignHash(SHA256.HashData(firmware), DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+    /// <summary>
+    /// A firmware's signature for one controller: ECDSA over FirmwareSignature.Digest - the controller's id and the
+    /// SHA-256 of all the firmware's bytes - r and s of 32 bytes each. It holds on that controller alone.
+    /// </summary>
+    public byte[] Sign(byte[] firmware, Guid controller) =>
+        _key.SignHash(FirmwareSignature.Digest(controller, firmware), DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
 
     /// <summary>The signer of a public key: the first 16 bytes of its SHA-256, as 22 characters of base64url.</summary>
     public static string FingerprintOf(byte[] publicKey) => Base64Url.EncodeToString(SHA256.HashData(publicKey).AsSpan(0, Hello.SignerBytes));

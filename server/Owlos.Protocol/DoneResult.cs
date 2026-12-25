@@ -9,4 +9,7 @@ public enum DoneResult : byte
 
     /// <summary>A firmware whose signature does not hold for the key its START named (docs/PROTOCOL.md 12): not taken.</summary>
     Unsigned = 3,
+
+    /// <summary>A firmware older than the one the controller runs (docs/PROTOCOL.md 12): not taken over the air.</summary>
+    Older = 4,
 }

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Owlos.Application;
 using Owlos.Domain;
@@ -316,7 +317,7 @@ public class MeTests
     {
         Harness h = new Harness();
         (User _, string t) = await h.Person();
-        ExportView x = (await new ExportData(h.A).Handle(await h.Authed(t), h.Caller)).Value!;
+        ExportView x = (await h.ExportData().Handle(await h.Authed(t), h.Caller)).Value!;
         Assert.Equal(ExportData.EmailNotStored, x.Email);
         Assert.Equal(Convert.ToHexString(h.Key("owner@example.com")).ToLowerInvariant(), x.EmailKey);
         Assert.Single(x.Sessions);
@@ -330,8 +331,8 @@ public class MeTests
         Harness h = new Harness();
         (User user, string t) = await h.Person();
         Authed me = await h.Authed(t);
-        Assert.Equal(Errors.BadPassword, (await new DeleteAccount(h.A).Handle(me, new DeleteAccountRequest("wrong"), h.Caller)).Error?.Code);
-        Assert.True((await new DeleteAccount(h.A).Handle(me, new DeleteAccountRequest(Harness.Password), h.Caller)).Ok);
+        Assert.Equal(Errors.BadPassword, (await h.DeleteAccount().Handle(me, new DeleteAccountRequest("wrong"), h.Caller)).Error?.Code);
+        Assert.True((await h.DeleteAccount().Handle(me, new DeleteAccountRequest(Harness.Password), h.Caller)).Ok);
         User u = (await h.Users.ById(user.Id))!;
         Assert.Equal(UserState.Deleted, u.State);
         Assert.Null(u.EmailKey);
@@ -414,6 +415,39 @@ public class AdminTests
     }
 
     [Fact]
+    public async Task A_sign_in_does_not_undo_a_block_made_while_it_checked_the_password()
+    {
+        MeanwhileHasher hasher = new MeanwhileHasher();
+        Harness h = new Harness(hasher: hasher);
+        (Authed admin, byte[] _) = await h.Admin();
+        (User user, string _) = await h.Person();
+        h.Clock.Advance(TimeSpan.FromMinutes(5));                                  // its last_seen is due again
+        hasher.Meanwhile = () => Assert.True(new BlockUser(h.A).Handle(admin, user.Id, new BlockRequest("spam"), h.Caller).GetAwaiter().GetResult().Ok);
+        await h.Login("owner@example.com");
+        User after = (await h.Users.ById(user.Id))!;
+        Assert.Equal(UserState.Blocked, after.State);
+        Assert.Equal(h.Clock.UtcNow, after.LastSeen);
+    }
+
+    /// <summary>The tests' hasher, and something another request does while it checks a password.</summary>
+    private sealed class MeanwhileHasher : IPasswordHasher
+    {
+        private readonly IPasswordHasher _real = Harness.FastHasher();
+
+        public Action? Meanwhile { get; set; }
+
+        public Task<string> Hash(string password) => _real.Hash(password);
+
+        public Task<(bool Ok, bool NeedsRehash)> Verify(string password, string stored)
+        {
+            Action? meanwhile = Meanwhile;
+            Meanwhile = null;
+            meanwhile?.Invoke();
+            return _real.Verify(password, stored);
+        }
+    }
+
+    [Fact]
     public async Task List_card_stats_verify_delete()
     {
         Harness h = new Harness();
@@ -436,9 +470,9 @@ public class AdminTests
         Assert.Equal(3, Assert.Single(stats.RegistrationsPerDay).Count);
         Guid fresh = unverified[0].Id;
         Assert.True((await new MarkVerified(h.A).Handle(admin, fresh, h.Caller)).Value!.Verified);
-        Assert.True((await new AdminDeleteUser(h.A).Handle(admin, fresh, h.Caller)).Ok);
+        Assert.True((await h.AdminDeleteUser().Handle(admin, fresh, h.Caller)).Ok);
         Assert.Equal(UserState.Deleted, (await h.Users.ById(fresh))!.State);
-        Assert.Equal(Errors.Conflict, (await new AdminDeleteUser(h.A).Handle(admin, admin.User.Id, h.Caller)).Error?.Code);
+        Assert.Equal(Errors.Conflict, (await h.AdminDeleteUser().Handle(admin, admin.User.Id, h.Caller)).Error?.Code);
     }
 
     [Fact]
@@ -472,15 +506,91 @@ public class CleanUpTests
         ThingWithToken t = await h.Enrol(await h.Authed(token));
         Assert.True((await h.Report(t.Token, new ReportedProperty("bme280", "temperature", "float", "read", "C", "21.5"))).Ok);
         await h.Register("later@example.com");                                 // a verify link waits
-        await h.Login("ghost@example.com", "wrong password x");                // a lockout count
+        await h.Login("ghost@example.com", "wrong password x");                // a lockout count: from this network, and from everywhere
         h.Clock.Advance(TimeSpan.FromDays(91));
-        CleanUp cleanUp = new CleanUp(h.A, h.Readings, h.Links, Options.Create(new PrivacyOptions { KeepDays = 30 }), h.ThingsOptions, h.BoardsOptions);
-        CleanedUp done = await cleanUp.Handle();
+        CleanedUp done = await Make(h).Handle();
         Assert.True(done.Sessions >= 1, $"{done.Sessions} sessions");
         Assert.True(done.Links >= 1, $"{done.Links} links");
         Assert.True(done.Addresses >= 1, $"{done.Addresses} addresses");
-        Assert.Equal(1, done.Locks);
+        Assert.Equal(4, done.Locks);                                           // the two lockout counts, and the mail counts of the two addresses
         Assert.Equal(1, done.Readings);                                        // older than Things:KeepReadingsDays (90)
         Assert.Equal(0, h.Readings.Count);
+    }
+
+    [Fact]
+    public async Task Clean_up_forgets_old_activity_ended_blocks_and_accounts_never_confirmed()
+    {
+        Harness h = new Harness();
+        (User person, string _) = await h.Person();
+        await h.Register("later@example.com");                                 // never confirmed
+        DateTimeOffset start = h.Clock.UtcNow;
+        await h.Bans.Add(new Ban(Guid.NewGuid(), BanKind.Ip, "198.51.100.9", "test", 1, start, start.AddMinutes(15), null));
+        await h.Bans.Add(new Ban(Guid.NewGuid(), BanKind.Ip, "198.51.100.10", "by hand", 0, start, null, null));
+        h.Clock.Advance(TimeSpan.FromDays(31));
+        CleanedUp month = await Make(h).Handle();
+        Assert.Equal(1, month.Bans);                                           // ended, past Guard:MemoryDays (30); the one until lifted stays
+        Assert.Single(await h.Bans.Active(h.Clock.UtcNow));
+        Assert.Equal(1, month.Unverified);                                     // past Accounts:UnverifiedDays (7)
+        Assert.Null(await h.Users.ByEmailKey(h.A.EmailKeys.Of("later@example.com")));
+        Assert.Equal(UserState.Active, (await h.Users.ById(person.Id))!.State);  // a confirmed account stays
+        Assert.Equal(0, month.Activity);
+        h.Clock.Advance(TimeSpan.FromDays(335));
+        CleanedUp year = await Make(h).Handle();
+        Assert.True(year.Activity >= 2, $"{year.Activity} events");           // past Privacy:KeepActivityDays (365)
+        Assert.Empty(await h.A.Activity.ListOf(person.Id, 100));
+    }
+
+    [Fact]
+    public async Task A_step_that_fails_leaves_the_others_to_run()
+    {
+        Harness h = new Harness();
+        (User _, string token) = await h.Person();
+        ThingWithToken t = await h.Enrol(await h.Authed(token));
+        ThingLink online = ThingLink.Open(t.Thing.Id, h.Clock.UtcNow, 1, false, "power-on", "owlos 2.0.0", null);
+        online.End(h.Clock.UtcNow, LinkEnd.Silent);
+        await h.Links.Add(online);
+        h.Clock.Advance(TimeSpan.FromDays(366));                               // past Boards:KeepLinksDays (365)
+        ListLogger<CleanUp> log = new ListLogger<CleanUp>();
+        CleanUp cleanUp = new CleanUp(h.A, h.AccountWipe(), new BrokenReadings(), h.Links, Options.Create(new PrivacyOptions()),
+                                      Options.Create(new AccountsOptions()), Options.Create(new GuardOptions()), h.ThingsOptions, h.BoardsOptions, log);
+        CleanedUp done = await cleanUp.Handle();
+        Assert.True(done.Sessions >= 1, $"{done.Sessions} sessions");          // before the readings
+        Assert.True(done.Online >= 1, $"{done.Online} online records");        // after them
+        Assert.Single(log.Lines);
+        Assert.Contains("old readings", log.Lines[0]);
+    }
+
+    private static CleanUp Make(Harness h) =>
+        new CleanUp(h.A, h.AccountWipe(), h.Readings, h.Links, Options.Create(new PrivacyOptions { KeepDays = 30 }), Options.Create(new AccountsOptions()),
+                    Options.Create(new GuardOptions()), h.ThingsOptions, h.BoardsOptions, NullLogger<CleanUp>.Instance);
+
+    /// <summary>A store of readings whose purge fails, as a database that times out would.</summary>
+    private sealed class BrokenReadings : IReadings
+    {
+        public Task Add(IReadOnlyList<Reading> readings) => Task.CompletedTask;
+        public Task<IReadOnlyList<Reading>> Since(Guid thingId, string driver, string name, DateTimeOffset since, int limit) =>
+            Task.FromResult<IReadOnlyList<Reading>>(Array.Empty<Reading>());
+        public Task<IReadOnlyList<ReadingStep>> Steps(Guid thingId, string? driver, string? name, DateTimeOffset from, double stepSeconds, int points) =>
+            Task.FromResult<IReadOnlyList<ReadingStep>>(Array.Empty<ReadingStep>());
+        public Task<int> RemoveBefore(DateTimeOffset cut) => throw new TimeoutException("the purge took too long");
+    }
+}
+
+public class MailLimitTests
+{
+    [Fact]
+    public async Task One_address_gets_five_mails_a_day_at_most_whoever_asks()
+    {
+        Harness h = new Harness();
+        for (int i = 0; i < 7; i++)
+        {
+            Assert.True((await h.Register("target@example.com", name: "Visit spam.example")).Ok);   // the asker hears the same each time
+        }
+
+        Assert.Equal(LoginThrottle.MailsPerDay, h.Mail.Sent.Count(m => m.To == "target@example.com"));
+        Assert.DoesNotContain("spam", h.Mail.Sent[0].Body);                    // the mail carries nothing the asker typed
+        h.Clock.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(1));
+        Assert.True((await h.Register("target@example.com")).Ok);
+        Assert.Equal(LoginThrottle.MailsPerDay + 1, h.Mail.Sent.Count(m => m.To == "target@example.com"));
     }
 }

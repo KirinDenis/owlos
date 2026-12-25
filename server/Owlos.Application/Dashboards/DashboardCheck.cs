@@ -51,7 +51,8 @@ public static class DashboardCheck
                 return DashboardChecked.Refused($"{which}: a tile is one of {string.Join(", ", TileKind.All)}.");
             }
 
-            if (t.W < 1 || t.H < 1 || t.X < 0 || t.Y < 0 || t.X + t.W > columns || t.Y + t.H > Dashboard.MaxRows)
+            // as differences: X and W near int.MaxValue would overflow a sum and pass
+            if (t.W < 1 || t.H < 1 || t.X < 0 || t.Y < 0 || t.W > columns - t.X || t.H > Dashboard.MaxRows - t.Y)
             {
                 return DashboardChecked.Refused($"{which} is off the grid: {columns} columns, {Dashboard.MaxRows} rows.");
             }

@@ -116,6 +116,9 @@ public sealed class BoardClient : IAsyncDisposable
     public int Declares { get; private set; }
     public int Reports { get; private set; }
     public int Pings { get; private set; }
+
+    /// <summary>The server's clock, as its last PING's ACK said it; null: none said it yet.</summary>
+    public DateTimeOffset? ServerClock { get; private set; }
     public int WishesTaken { get; private set; }
     public int Restarts { get; private set; }
     public int Sent { get; private set; }
@@ -533,7 +536,16 @@ public sealed class BoardClient : IAsyncDisposable
             {
                 try
                 {
-                    OnError(ErrorMessage.Read(new WireReader(PlainPacket.Body(packet, h))), now);
+                    // As the firmware: "no such session" as it is; any other only in answer to its last HELLO,
+                    // whose nonce it says back (docs/PROTOCOL.md 5).
+                    WireReader r = new WireReader(PlainPacket.Body(packet, h));
+                    ErrorMessage e = ErrorMessage.Read(r);
+                    byte[]? nonce = ErrorMessage.NonceOf(r);
+                    bool ours = Stage == BoardStage.Hello && nonce is not null && nonce.AsSpan().SequenceEqual(_boardNonce);
+                    if (e.Code == ErrorCode.NoSession || ours)
+                    {
+                        OnError(e, now);
+                    }
                 }
                 catch (ProtocolException)
                 {
@@ -728,6 +740,11 @@ public sealed class BoardClient : IAsyncDisposable
                 break;
             case PacketType.Ping:
                 Pings++;
+                if (ack.More.Length >= 8)
+                {
+                    ServerClock = DateTimeOffset.FromUnixTimeMilliseconds((long)ack.ReadMore().U64());
+                }
+
                 break;
         }
     }
@@ -860,8 +877,12 @@ public sealed class BoardClient : IAsyncDisposable
         return SHA256.HashData(s.Key).AsSpan(0, Hello.SignerBytes).SequenceEqual(Signer);
     }
 
-    /// <summary>Whether the signature holds for these bytes under this key: ECDSA P-256 over their SHA-256.</summary>
-    public static bool Holds(byte[] key, byte[] bytes, byte[] signature)
+    /// <summary>Whether a firmware's signature holds on this controller under this key: over FirmwareSignature.Digest (docs/PROTOCOL.md 12).</summary>
+    public static bool Holds(byte[] key, Guid controller, byte[] bytes, byte[] signature) =>
+        HoldsOver(key, FirmwareSignature.Digest(controller, bytes), signature);
+
+    /// <summary>Whether the signature holds for this SHA-256 under this key: ECDSA P-256.</summary>
+    public static bool HoldsOver(byte[] key, byte[] digest, byte[] signature)
     {
         try
         {
@@ -870,7 +891,7 @@ public sealed class BoardClient : IAsyncDisposable
                 Curve = ECCurve.NamedCurves.nistP256,
                 Q = new ECPoint { X = key[1..33], Y = key[33..65] },
             });
-            return e.VerifyHash(SHA256.HashData(bytes), signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+            return e.VerifyHash(digest, signature, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
         }
         catch (CryptographicException)
         {
@@ -912,7 +933,7 @@ public sealed class BoardClient : IAsyncDisposable
     {
         if (start.Kind == TransferKind.Firmware)
         {
-            if (SignatureFails || !Holds(start.Key!, bytes, start.Signature!))
+            if (SignatureFails || !Holds(start.Key!, _id, bytes, start.Signature!))
             {
                 Said?.Invoke("a firmware whose signature does not hold: not taken");
                 return DoneResult.Unsigned;
@@ -921,6 +942,12 @@ public sealed class BoardClient : IAsyncDisposable
             if (ImageVersion(bytes) is not { } version)
             {
                 return DoneResult.Unusable;        // not an app a board runs
+            }
+
+            if (FirmwareSignature.Older(version, Firmware))
+            {
+                Said?.Invoke($"a firmware older than the one it runs ({version}, it runs {Firmware}): not taken");
+                return DoneResult.Older;
             }
 
             FirmwareBytes = bytes;

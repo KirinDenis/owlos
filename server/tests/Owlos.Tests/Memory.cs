@@ -59,7 +59,43 @@ public sealed class MemoryUsers : IUsers
         }
     }
 
+    public Task MarkSeen(Guid id, DateTimeOffset at)
+    {
+        lock (_lock)
+        {
+            if (_users.TryGetValue(id, out User? u) && u.State != UserState.Deleted && (u.LastSeen is null || u.LastSeen < at))
+            {
+                _users[id] = new User(u.Id, u.EmailKey, u.EmailVerified, u.Name, u.PasswordHash, u.Role, u.State, u.BlockReason, u.Created, at);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<bool> ChangePasswordHash(Guid id, string was, string hash)
+    {
+        lock (_lock)
+        {
+            if (!_users.TryGetValue(id, out User? u) || u.PasswordHash != was)
+            {
+                return Task.FromResult(false);
+            }
+
+            _users[id] = new User(u.Id, u.EmailKey, u.EmailVerified, u.Name, hash, u.Role, u.State, u.BlockReason, u.Created, u.LastSeen);
+            return Task.FromResult(true);
+        }
+    }
+
     private bool Taken(User user) => user.EmailKey is { } key && _users.Values.Any(u => u.Id != user.Id && u.HasEmailKey(key));
+
+    public Task<IReadOnlyList<User>> Unverified(DateTimeOffset before, int limit)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlyList<User>>(_users.Values.Where(u => u.State == UserState.Active && !u.EmailVerified && u.Created < before)
+                .OrderBy(u => u.Created).Take(limit).Select(Copy).ToList());
+        }
+    }
 
     public Task<IReadOnlyList<User>> Search(UserQuery q, DateTimeOffset now)
     {
@@ -314,6 +350,14 @@ public sealed class MemoryBans : IBans
         }
     }
 
+    public Task<int> RemoveEnded(DateTimeOffset cut, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_b.RemoveAll(b => b.Created < cut && (b.Lifted is not null || (b.Until is { } u && u <= now))));
+        }
+    }
+
     public Task<int> CountSince(BanKind kind, string target, DateTimeOffset since)
     {
         lock (_lock)
@@ -394,6 +438,14 @@ public sealed class MemoryActivity : IActivity
         }
 
         return Task.CompletedTask;
+    }
+
+    public Task<int> RemoveBefore(DateTimeOffset cut)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_e.RemoveAll(e => e.At < cut));
+        }
     }
 
     public Task<int> EraseAddressesBefore(DateTimeOffset cut)
@@ -787,8 +839,18 @@ public sealed class MemoryThings : IThings
         }
     }
 
-    public Task SaveProperties(Guid thingId, IReadOnlyList<ThingProperty> properties)
+    /// <summary>For the tests: what happens between a report's read of the properties and its write (a person's wish, say).</summary>
+    public Func<Task>? WhileReporting { get; set; }
+
+    /// <summary>As the database: of a known property only the columns a report sets; the wish stays as it is kept.</summary>
+    public async Task SaveReported(Guid thingId, IReadOnlyList<ThingProperty> properties)
     {
+        if (WhileReporting is { } meanwhile)
+        {
+            WhileReporting = null;
+            await meanwhile();
+        }
+
         lock (_lock)
         {
             if (!_things.ContainsKey(thingId))
@@ -798,7 +860,36 @@ public sealed class MemoryThings : IThings
 
             foreach (ThingProperty p in properties)
             {
-                _properties[(p.ThingId, p.Driver, p.Name)] = Copy(p);
+                (Guid, string, string) key = (p.ThingId, p.Driver, p.Name);
+                _properties[key] = _properties.TryGetValue(key, out ThingProperty? kept)
+                    ? new ThingProperty(p.ThingId, p.Driver, p.Name, p.Type, p.Access, p.Unit, p.Value, p.ReportedAt, kept.Desired, kept.DesiredAt, p.ReadingAt)
+                    : Copy(p);
+            }
+        }
+    }
+
+    public Task Desire(Guid thingId, string driver, string name, string desired, DateTimeOffset at)
+    {
+        lock (_lock)
+        {
+            if (_properties.TryGetValue((thingId, driver, name), out ThingProperty? p))
+            {
+                _properties[(thingId, driver, name)] = new ThingProperty(p.ThingId, p.Driver, p.Name, p.Type, p.Access, p.Unit, p.Value, p.ReportedAt,
+                                                                         desired, at, p.ReadingAt);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task WishDone(Guid thingId, string driver, string name, DateTimeOffset madeAt)
+    {
+        lock (_lock)
+        {
+            if (_properties.TryGetValue((thingId, driver, name), out ThingProperty? p) && p.DesiredAt == madeAt)
+            {
+                _properties[(thingId, driver, name)] = new ThingProperty(p.ThingId, p.Driver, p.Name, p.Type, p.Access, p.Unit, p.Value, p.ReportedAt,
+                                                                         null, null, p.ReadingAt);
             }
         }
 
@@ -1042,6 +1133,19 @@ public sealed class MemoryDashboards : IDashboards
 
         return Task.CompletedTask;
     }
+
+    public Task RemoveAllOf(Guid ownerId)
+    {
+        lock (_lock)
+        {
+            foreach (Guid id in _d.Values.Where(d => d.OwnerId == ownerId).Select(d => d.Id).ToList())
+            {
+                _d.Remove(id);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
 }
 
 public sealed class MemoryScreens : IScreens
@@ -1056,6 +1160,14 @@ public sealed class MemoryScreens : IScreens
         lock (_lock)
         {
             return Task.FromResult<IReadOnlyList<Screen>>(_s.Values.Where(s => s.ThingId == thingId).OrderBy(s => s.DeviceId).Select(Copy).ToList());
+        }
+    }
+
+    public Task<int> Showing(Guid dashboardId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(_s.Values.Count(s => s.DashboardId == dashboardId));
         }
     }
 
@@ -1094,6 +1206,8 @@ public sealed class MemoryScreens : IScreens
 public sealed class MemoryFirmwareUpdates : IFirmwareUpdates
 {
     private readonly Dictionary<Guid, FirmwareUpdate> _u = [];
+    // the ones an account's deletion took: saved after it, as in the database, they are not there to write
+    private readonly HashSet<Guid> _removed = [];
     private readonly object _lock = new();
 
     private static FirmwareUpdate Copy(FirmwareUpdate u) => new(u.Id, u.OwnerId, u.ThingId, u.BuildId, u.Version, u.From, u.State, u.Size, u.Sent,
@@ -1113,6 +1227,11 @@ public sealed class MemoryFirmwareUpdates : IFirmwareUpdates
     {
         lock (_lock)
         {
+            if (_removed.Contains(update.Id))
+            {
+                return Task.CompletedTask;
+            }
+
             if (!_u.ContainsKey(update.Id))
             {
                 throw new InvalidOperationException("an update saved that was never added");
@@ -1141,11 +1260,45 @@ public sealed class MemoryFirmwareUpdates : IFirmwareUpdates
             return Task.FromResult(last is null ? null : Copy(last));
         }
     }
+
+    public Task<IReadOnlyList<Guid>> Going()
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlyList<Guid>>(_u.Values.Where(u => u.State is UpdateState.Waiting or UpdateState.Sending)
+                .Select(u => u.BuildId).Distinct().ToList());
+        }
+    }
+
+    public Task<IReadOnlyList<FirmwareUpdate>> OfOwner(Guid ownerId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlyList<FirmwareUpdate>>(_u.Values.Where(u => u.OwnerId == ownerId).OrderByDescending(u => u.Created)
+                .Select(Copy).ToList());
+        }
+    }
+
+    public Task RemoveAllOf(Guid ownerId)
+    {
+        lock (_lock)
+        {
+            foreach (Guid id in _u.Values.Where(u => u.OwnerId == ownerId).Select(u => u.Id).ToList())
+            {
+                _u.Remove(id);
+                _removed.Add(id);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
 }
 
 public sealed class MemoryFirmwareBuilds : IFirmwareBuilds
 {
     private readonly Dictionary<Guid, FirmwareBuild> _b = [];
+    // the ones an account's deletion took: saved after it, as in the database, they are not there to write
+    private readonly HashSet<Guid> _removed = [];
     private readonly object _lock = new();
 
     private static FirmwareBuild Copy(FirmwareBuild b) => new(b.Id, b.OwnerId, b.ThingId, b.Chip, b.Key, b.Version, b.Commit, b.Dirty, b.State, b.Cached,
@@ -1165,6 +1318,11 @@ public sealed class MemoryFirmwareBuilds : IFirmwareBuilds
     {
         lock (_lock)
         {
+            if (_removed.Contains(build.Id))
+            {
+                return Task.CompletedTask;
+            }
+
             if (!_b.ContainsKey(build.Id))
             {
                 throw new InvalidOperationException("a build saved that was never added");
@@ -1207,6 +1365,47 @@ public sealed class MemoryFirmwareBuilds : IFirmwareBuilds
         lock (_lock)
         {
             return Task.FromResult(_b.Values.Count(b => b.OwnerId == ownerId && b.Created >= since && !b.Cached));
+        }
+    }
+
+    public Task<IReadOnlySet<string>> KeysInUse(DateTimeOffset since, IReadOnlyCollection<Guid> builds)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlySet<string>>(_b.Values
+                .Where(b => b.Created >= since || b.State is BuildState.Queued or BuildState.Running || builds.Contains(b.Id))
+                .Select(b => b.Key).ToHashSet());
+        }
+    }
+
+    public Task<IReadOnlyList<FirmwareBuild>> OfOwner(Guid ownerId)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlyList<FirmwareBuild>>(_b.Values.Where(b => b.OwnerId == ownerId).OrderByDescending(b => b.Created)
+                .Select(Copy).ToList());
+        }
+    }
+
+    public Task RemoveAllOf(Guid ownerId)
+    {
+        lock (_lock)
+        {
+            foreach (Guid id in _b.Values.Where(b => b.OwnerId == ownerId).Select(b => b.Id).ToList())
+            {
+                _b.Remove(id);
+                _removed.Add(id);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlySet<string>> KeysNamed(IReadOnlyCollection<string> keys)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult<IReadOnlySet<string>>(_b.Values.Select(b => b.Key).Where(keys.Contains).ToHashSet());
         }
     }
 }

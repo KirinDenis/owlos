@@ -111,7 +111,7 @@ public class ScreenDraftTests
             new DashboardRequest("Hall", 2, new[] { noController with { Min = null } }));
         Result<ScreenDraft> nothing = await draft.Handle(rig.Me, rig.Thing.Id, "oled1",
             new DashboardRequest("Hall", 2, new[] { noValue with { Thing = null } }));
-        Result<DashboardView> save = await new SaveDashboard(rig.H.A, rig.H.Dashboards, rig.H.ThingsOptions)
+        Result<DashboardView> save = await new SaveDashboard(rig.H.A, rig.H.Dashboards, rig.H.Screens, rig.H.ThingsOptions)
             .Handle(rig.Me, board, new DashboardRequest("Hall", 2, tiles));
 
         Assert.True(got.Ok, got.Error?.Message);

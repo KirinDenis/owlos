@@ -1,9 +1,9 @@
 // The wiring's displays (docs/ARCHITECTURE.md 8): the server draws each picture and sends it as a frame; a
 // display shows it as its pixels come, a strip at a time - no picture is ever held whole, so a classic ESP32
-// with no PSRAM shows 480 x 320. SPI panels (ILI9341, ILI9486, ST7789, GC9A01) and the SSD1306 OLED on I2C.
-// The start-up tables and MADCTL values are the skills' esp32-lcd-touch (panels/*.md): the ILI9341, the
-// ILI9486 and the GC9A01 measured on boards there, the ST7789 built; the rotations past those boards' own are
-// reasoned, and a picture that comes mirrored is a rotation option to try.
+// with no PSRAM shows 480 x 320. SPI panels (ILI9341, ILI9486, ST7789, ST7796, GC9A01) and the SSD1306 OLED on
+// I2C. The start-up tables and MADCTL values are the skills' esp32-lcd-touch (panels/*.md): the ILI9341, the
+// ILI9486, the ST7796 and the GC9A01 measured on boards there, the ST7789 built; the rotations past those boards'
+// own are reasoned, and a picture that comes mirrored is a rotation option to try.
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,7 +21,7 @@ static const char *TAG = "screens";
 
 #define STRIP_PIXELS 7680                    // 15 KB of DMA memory: 24 rows of 320, 16 of 480
 
-typedef enum { P_NONE, P_ILI9341, P_ILI9486, P_ST7789, P_GC9A01, P_SSD1306 } panel_t;
+typedef enum { P_NONE, P_ILI9341, P_ILI9486, P_ST7789, P_ST7796, P_GC9A01, P_SSD1306 } panel_t;
 
 typedef struct {
     uint8_t cmd;
@@ -95,6 +95,23 @@ static const init_cmd_t ILI9486[] = {        // the Waveshare 3.5" RPi LCD (A), 
     { 0xE1, 15, { 0x0F, 0x32, 0x2E, 0x0B, 0x0D, 0x05, 0x47, 0x75, 0x37, 0x06, 0x10, 0x03, 0x24, 0x20, 0x00 }, 0 },
 };
 
+static const init_cmd_t ST7796[] = {         // Espressif's esp_lcd_st7796 1.3.5, measured on the 3.5" E32R35T
+    { 0x11, 0, { 0 }, 120 },
+    { 0x3A, 1, { 0x55 }, 0 },
+    { 0xF0, 1, { 0xC3 }, 0 },                // the extended command set unlocked, in two parts
+    { 0xF0, 1, { 0x96 }, 0 },
+    { 0xB4, 1, { 0x01 }, 0 },
+    { 0xB7, 1, { 0xC6 }, 0 },
+    { 0xE8, 8, { 0x40, 0x8A, 0x00, 0x00, 0x29, 0x19, 0xA5, 0x33 }, 0 },
+    { 0xC1, 1, { 0x06 }, 0 },
+    { 0xC2, 1, { 0xA7 }, 0 },
+    { 0xC5, 1, { 0x18 }, 0 },
+    { 0xE0, 14, { 0xF0, 0x09, 0x0B, 0x06, 0x04, 0x15, 0x2F, 0x54, 0x42, 0x3C, 0x17, 0x14, 0x18, 0x1B }, 0 },
+    { 0xE1, 14, { 0xF0, 0x09, 0x0B, 0x06, 0x04, 0x03, 0x2D, 0x43, 0x42, 0x3B, 0x16, 0x14, 0x17, 0x1B }, 0 },
+    { 0xF0, 1, { 0x3C }, 0 },                // and locked again
+    { 0xF0, 1, { 0x69 }, 0 },
+};
+
 static const init_cmd_t ST7789[] = {         // the chip's own settings, as Espressif's esp_lcd starts it
     { 0x11, 0, { 0 }, 120 },
     { 0x3A, 1, { 0x55 }, 10 },
@@ -125,9 +142,11 @@ static const init_cmd_t GC9A01[] = {         // ViewOwl's lcd_gc9a01.c, measured
 };
 
 /* MADCTL by rotation (MY 0x80, MX 0x40, MV 0x20, BGR 0x08): the ILI9341's family has MX and MY alike in
-   its landscapes, the ST7789's has them apart; the GC9A01's rotation 0 is the CrowPanel's measured 0x68 */
+   its landscapes, the ST7789's has them apart; the ST7796's are the ILI's half a turn on, so that its
+   rotation 1 is the E32R35T's measured 0xE8 with BGR; the GC9A01's rotation 0 is the CrowPanel's measured 0x68 */
 static const uint8_t MADCTL_ILI[4] = { 0x40, 0x20, 0x80, 0xE0 };
 static const uint8_t MADCTL_ST[4] = { 0x00, 0x60, 0xC0, 0xA0 };
+static const uint8_t MADCTL_ST7796[4] = { 0x80, 0xE0, 0x40, 0x20 };
 static const uint8_t MADCTL_GC[4] = { 0x68, 0xC8, 0xA8, 0x08 };
 
 /* -- the SPI bus -------------------------------------------------------------------------------------------- */
@@ -325,6 +344,10 @@ static bool start_spi(owl_node *n, screen_t *s, const owl_device *dev, int rotat
         run_table(s, ST7789, sizeof ST7789 / sizeof ST7789[0]);
         madctl = (uint8_t)(MADCTL_ST[rotation] | (bgr ? 0x08 : 0));
         break;
+    case P_ST7796:
+        run_table(s, ST7796, sizeof ST7796 / sizeof ST7796[0]);
+        madctl = (uint8_t)(MADCTL_ST7796[rotation] | (bgr ? 0x08 : 0));
+        break;
     default:
         run_table(s, GC9A01, sizeof GC9A01 / sizeof GC9A01[0]);
         madctl = MADCTL_GC[rotation];
@@ -388,8 +411,20 @@ static void oled_show(screen_t *s)
     oled_cmds(s, where, sizeof where);
     size_t bytes = (size_t)s->w * (size_t)s->h / 8;
     for (size_t at = 0; at < bytes; at += 32) {
-        i2c_write(s->bus, s->addr, 0x40, s->pages + at, 32);   // 0x40: the bytes that follow are pixels
+        size_t part = bytes - at < 32 ? bytes - at : 32;     // the last part may be shorter: never past the pages
+        i2c_write(s->bus, s->addr, 0x40, s->pages + at, (int)part);   // 0x40: the bytes that follow are pixels
     }
+}
+
+/* The sizes a panel's memory holds, the catalog's own limits. A wiring checked by no server of ours (an older
+   one, a flash gone bad) must never overflow the OLED's pages, or make a strip of no rows that clear() never
+   gets past - a board that hangs there would start again into the same wiring, again and again. */
+static bool size_fits(panel_t p, int w, int h)
+{
+    if (p == P_SSD1306) {
+        return w >= 16 && w <= 128 && h >= 16 && h <= 64 && h % 8 == 0;   // whole pages of 8 rows
+    }
+    return w >= 16 && w <= 480 && h >= 16 && h <= 480;               // a strip holds 16 rows at the least
 }
 
 /* -- the displays of a wiring --------------------------------------------------------------------------- */
@@ -432,10 +467,16 @@ void screens_start(owl_node *n)
         s->panel = strcmp(dev->driver, "ili9341") == 0 ? P_ILI9341
                  : strcmp(dev->driver, "ili9486") == 0 ? P_ILI9486
                  : strcmp(dev->driver, "st7789") == 0 ? P_ST7789
+                 : strcmp(dev->driver, "st7796") == 0 ? P_ST7796
                  : strcmp(dev->driver, "gc9a01") == 0 ? P_GC9A01
                  : strcmp(dev->driver, "ssd1306") == 0 ? P_SSD1306 : P_NONE;
         if (!owl_node_display_size(n, d, &s->w, &s->h) || s->w <= 0 || s->h <= 0 || s->panel == P_NONE) {
             say_state(n, d, "unknown_driver");
+            continue;
+        }
+        if (!size_fits(s->panel, s->w, s->h)) {
+            say_state(n, d, "bad_size");
+            ESP_LOGW(TAG, "%s (%s) %d x %d: not a size its panel has", dev->id, dev->driver, s->w, s->h);
             continue;
         }
         bool ok = s->panel == P_SSD1306 ? start_oled(n, s, dev) : start_spi(n, s, dev, (int)owl_node_option(n, d, "rotation", 0));

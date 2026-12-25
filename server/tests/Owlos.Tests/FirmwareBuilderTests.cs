@@ -232,6 +232,48 @@ public sealed class FirmwareBuilderTests : IDisposable
     }
 
     [Fact]
+    public async Task A_deleted_account_s_builds_take_their_logs_and_the_firmware_and_screens_of_their_keys_with_them()
+    {
+        FirmwareBuilder builder = Builder();
+        FirmwareInputs mine = builder.Take("esp32", Screens);
+        FirmwareInputs theirs = builder.Take("esp32", Screens + "/* another's */\n");
+        FirmwareBuild build = Of(mine);
+        FirmwareBuild other = Of(theirs);
+        Assert.True((await builder.Build(build, CancellationToken.None)).Ok);
+        Assert.True((await builder.Build(other, CancellationToken.None)).Ok);
+        string work = Path.Combine(_root, "work");
+
+        int gone = builder.Wipe([build.Id], [mine.Key]);
+
+        Assert.Equal(3, gone);
+        Assert.False(Directory.Exists(Path.Combine(work, "builds", mine.Key)));
+        Assert.False(File.Exists(Path.Combine(work, "inputs", mine.Key + ".h")));
+        Assert.Equal("", builder.Log(build.Id, 0, 1000).Text);
+        Assert.NotNull(builder.Kept(theirs.Key));                                  // another's stay
+        Assert.True(File.Exists(Path.Combine(work, "inputs", theirs.Key + ".h")));
+        Assert.NotEqual("", builder.Log(other.Id, 0, 1000).Text);
+        Assert.Equal(0, builder.Wipe([build.Id], [mine.Key, "not a key"]));
+    }
+
+    [Fact]
+    public void A_waiting_build_s_inputs_are_taken_again_from_the_sources_as_they_are_now()
+    {
+        FirmwareBuilder builder = Builder();
+        FirmwareInputs asked = builder.Take("esp32", Screens);
+        FirmwareBuild waiting = Of(asked);
+        Assert.Equal(asked.Key, builder.Again(waiting)!.Key);                     // nothing changed
+
+        File.WriteAllText(Path.Combine(_src, "main", "main.c"), "int main(void) { return 2; } /* changed while it waited */\n");
+        File.WriteAllText(Path.Combine(_src, "components", "owl_proto", "include", "owl_version.h"), "#pragma once\n#define OWLOS_VERSION \"0.2.0\"\n");
+        FirmwareInputs now = builder.Again(waiting)!;
+
+        Assert.NotEqual(asked.Key, now.Key);
+        Assert.Equal(builder.Take("esp32", Screens).Key, now.Key);               // its screens, the sources as they are now
+        Assert.StartsWith("0.2.0+", now.Version);
+        Assert.Null(builder.Again(Of(asked with { Key = new string('0', 64) })));  // its screens are not kept
+    }
+
+    [Fact]
     public void A_server_that_cannot_build_says_what_it_lacks()
     {
         Assert.Contains("Firmware:Sources", Builder(sources: "").Unable());
@@ -330,5 +372,65 @@ public sealed class FirmwareBuilderTests : IDisposable
         string text = File.ReadAllText(file, Encoding.UTF8);
         Assert.EndsWith("(the rest of the log is cut: it is too long)\n", text);
         Assert.Equal(text.IndexOf("(the rest of the log", StringComparison.Ordinal), text.LastIndexOf("(the rest of the log", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A_log_that_cannot_be_written_loses_its_line_and_throws_nothing()
+    {
+        FirmwareBuilder builder = Builder();
+        string work = Path.Combine(_root, "work");
+        Directory.CreateDirectory(work);
+        // a file where the logs' folder goes: nothing can be written there, as on a full disk
+        File.WriteAllText(Path.Combine(work, "logs"), "not a folder");
+        Guid id = Guid.NewGuid();
+        builder.Say(id, "a line");
+        builder.Say(id, "and another");
+        Assert.Equal("", builder.Log(id, 0, 1000).Text);
+    }
+
+    [Fact]
+    public void Old_builds_their_screens_and_logs_go_and_the_kept_and_the_fresh_stay()
+    {
+        FirmwareBuilder builder = Builder();
+        string work = Path.Combine(_root, "work");
+        string oldKey = new string('a', FirmwareBuild.KeyLength);
+        string keptKey = new string('b', FirmwareBuild.KeyLength);
+        string freshKey = new string('c', FirmwareBuild.KeyLength);
+        DateTime old = DateTime.UtcNow.AddDays(-40);
+        Directory.CreateDirectory(Path.Combine(work, "inputs"));
+        foreach (string key in new[] { oldKey, keptKey, freshKey })
+        {
+            string dir = Path.Combine(work, "builds", key);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "manifest.json"), "{}");
+            string screens = Path.Combine(work, "inputs", key + ".h");
+            File.WriteAllText(screens, Screens);
+            if (key != freshKey)
+            {
+                Directory.SetLastWriteTimeUtc(dir, old);
+                File.SetLastWriteTimeUtc(screens, old);
+            }
+        }
+
+        string part = Path.Combine(work, "builds", oldKey + ".part");        // left by a build the server's stop cut short
+        Directory.CreateDirectory(part);
+        Directory.SetLastWriteTimeUtc(part, old);
+        Guid oldLog = Guid.NewGuid();
+        Guid freshLog = Guid.NewGuid();
+        builder.Say(oldLog, "an old build");
+        builder.Say(freshLog, "a fresh one");
+        File.SetLastWriteTimeUtc(Path.Combine(work, "logs", oldLog.ToString("n") + ".txt"), old);
+
+        int gone = builder.Forget(new HashSet<string> { keptKey }, DateTimeOffset.UtcNow.AddDays(-30));
+        Assert.Equal(4, gone);                                                // the old build, what its stopped build left, its screens, the old log
+        Assert.False(Directory.Exists(Path.Combine(work, "builds", oldKey)));
+        Assert.False(Directory.Exists(part));
+        Assert.False(File.Exists(Path.Combine(work, "inputs", oldKey + ".h")));
+        Assert.Equal("", builder.Log(oldLog, 0, 1000).Text);
+        Assert.True(Directory.Exists(Path.Combine(work, "builds", keptKey)));
+        Assert.True(File.Exists(Path.Combine(work, "inputs", keptKey + ".h")));
+        Assert.True(Directory.Exists(Path.Combine(work, "builds", freshKey)));
+        Assert.Contains("a fresh one", builder.Log(freshLog, 0, 1000).Text);
+        Assert.Equal(0, builder.Forget(new HashSet<string> { keptKey }, DateTimeOffset.UtcNow.AddDays(-30)));      // the next hour: nothing more
     }
 }

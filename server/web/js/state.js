@@ -81,5 +81,6 @@ export function deviceProblem(state) {
     no_answer: "It does not answer: check its wires and its power",
     bad_pins: "Its pins do not suit it",
     unknown_driver: "This firmware has no such driver: update the firmware",
+    bad_size: "Its width or height is not one its panel has",
   }[state] || null;
 }

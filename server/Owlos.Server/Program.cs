@@ -5,6 +5,7 @@
 using Owlos.Application;
 using Owlos.Infrastructure;
 using Owlos.Render;
+using Owlos.Server.Security;
 using Owlos.Server.Startup;
 
 namespace Owlos.Server;
@@ -13,6 +14,8 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        // first of all: on Linux no process of its account reads its environment or memory (README.md 8)
+        OwnProcess.KeepToItself();
         try
         {
             WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions

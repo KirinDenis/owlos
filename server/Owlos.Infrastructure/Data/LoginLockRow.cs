@@ -1,6 +1,6 @@
 namespace Owlos.Infrastructure.Data;
 
-/// <summary>login_locks: the lockout's count of one key ("login:" + the e-mail key in hex - no address).</summary>
+/// <summary>login_locks: the lockout's count of one key (Accounts.LockKeys: the e-mail key in hex, never the e-mail address).</summary>
 public sealed class LoginLockRow
 {
     public string Key { get; set; } = "";

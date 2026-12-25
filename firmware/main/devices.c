@@ -69,6 +69,11 @@ typedef struct {
 static run_t s_run[OWL_MAX_DEVICES];
 static adc_oneshot_unit_handle_t s_adc1;
 static bool s_online;
+static bool s_losing;                        // the session ended and has not come back yet
+static uint64_t s_lost_at;                   // when it ended
+/* The server is gone once its session has been away this long, as the server counts a controller offline
+ * (Things:OnlineSeconds): a restarted server or a WiFi that drops for seconds leaves the relays as they are. */
+#define SERVER_GONE_MS 60000u
 
 /* -- PWM (LEDC): a timer per frequency, a channel per pin; screens.c takes its backlights here too -------- */
 
@@ -774,8 +779,17 @@ int32_t devices_age(int device, uint64_t now)
 
 void devices_tick(owl_node *n, uint64_t now, bool online)
 {
-    bool gone = s_online && !online;         // the server was there and is not now
+    if (s_online && !online) {
+        s_losing = true;                     // the server was there and is not now: it has a minute to come back
+        s_lost_at = now;
+    } else if (online) {
+        s_losing = false;
+    }
     s_online = online;
+    bool gone = s_losing && now - s_lost_at >= SERVER_GONE_MS;
+    if (gone) {
+        s_losing = false;                    // once: the relays go safe, and a wish switches them again
+    }
     for (int d = 0; d < n->wiring.count; d++) {
         run_t *r = &s_run[d];
         if (!r->on) {

@@ -114,6 +114,9 @@ Dictionary<string, string> config = new Dictionary<string, string>
     ["Accounts__Pepper"] = pepper,
     // One reading every 2 s goes into the history (60 s in appsettings.json): the rig sees the throttle in seconds.
     ["Things__ReadingEverySeconds"] = "2",
+    // and a day that holds that pace: Things:ReadingsPerDay (30 000 in appsettings.json) would hold one number every 2 s,
+    // so a thing of more would keep each less often (README.md 6) - a test of its own in the unit tests
+    ["Things__ReadingsPerDay"] = "10000000",
     ["Boards__Port"] = udpPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
     ["Boards__Bind"] = "127.0.0.1",
     ["Boards__PingSeconds"] = "5",
@@ -435,13 +438,29 @@ try
     bool udpUp = await udpBoard.Until(b => b.Reports >= 1 && b.Pings >= 1, TimeSpan.FromSeconds(20));
     Check("udp: the board says HELLO, is welcomed, declares its values, reports and pings", udpUp && udpBoard.Declares == 1,
         $"stage {udpBoard.Stage}, error {udpBoard.LastError}, {udpBoard.Reports} reports, {udpBoard.Pings} pings");
-    JsonElement? udpCard = await owner.Json($"/api/things/{udpId}");
+    // A PING is ACKed as it comes, and its values (the signal) are saved after: the card is read until it has them.
+    JsonElement? udpCard = null;
+    int udpReads = 0;
+    while (udpReads < 50)
+    {
+        udpCard = await owner.Json($"/api/things/{udpId}");
+        udpReads++;
+        if (udpCard?.GetProperty("thing").GetProperty("rssi").ValueKind == JsonValueKind.Number)
+        {
+            break;
+        }
+
+        await Task.Delay(100);
+    }
+
     JsonElement[] udpProps = udpCard?.GetProperty("properties").EnumerateArray().ToArray() ?? [];
+    bool udpSignal = udpCard?.GetProperty("thing").GetProperty("rssi").ValueKind == JsonValueKind.Number &&
+                     udpCard?.GetProperty("thing").GetProperty("rssi").GetInt32() == -61;
     Check("udp: the card says online, its chip, firmware, signal, and its values",
         udpCard?.GetProperty("thing").GetProperty("online").GetBoolean() == true && udpCard?.GetProperty("thing").GetProperty("chip").GetString() == "esp32" &&
-        udpCard?.GetProperty("thing").GetProperty("firmware").GetString() == "0.1.0-fake" && udpCard?.GetProperty("thing").GetProperty("rssi").GetInt32() == -61 &&
+        udpCard?.GetProperty("thing").GetProperty("firmware").GetString() == "0.1.0-fake" && udpSignal &&
         udpProps.Any(p => p.GetProperty("driver").GetString() == "dht1" && p.GetProperty("name").GetString() == "temperature" && p.GetProperty("value").GetString() == "21.5"),
-        udpCard?.ToString() ?? "no card");
+        $"read {udpReads} times: {udpCard?.ToString() ?? "no card"}");
 
     // A wish: the panel sets it over HTTP, the board gets it over UDP at once, and the panel's live stream says it.
     using CancellationTokenSource liveTime = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -975,17 +994,31 @@ try
 
         // The panel's twin of lcd1 (docs/ARCHITECTURE.md 11.3): the bytes the C board has - the screen as built.bin gives it, the other
         // controller's value and the histories - with its own values as the server heard them, and the version the panel reads it by.
-        JsonElement? twin = await owner.Json($"/api/things/{pcId}/screens/lcd1/twin");
-        bool twinRead = twin?.ValueKind == JsonValueKind.Object;
+        // its own values: those of the controller's page, as many and the same (its readings may not have come yet: its sys values have).
+        // The board's last report may still be being saved between the two reads: both are read again until they agree, 5 times at most.
+        string OwnValues(JsonElement list) => string.Join(" ", list.EnumerateArray()
+            .Select(p => p.GetProperty("driver").GetString() + "." + p.GetProperty("name").GetString() + "=" + p.GetProperty("value").GetString()).Order());
+        JsonElement? twin = null;
+        bool twinRead = false;
+        string pageOwn = "";
+        bool twinOwn = false;
+        for (int i = 0; i < 5 && !twinOwn; i++)
+        {
+            if (i > 0)
+            {
+                await Task.Delay(400);
+            }
+
+            twin = await owner.Json($"/api/things/{pcId}/screens/lcd1/twin");
+            twinRead = twin?.ValueKind == JsonValueKind.Object;
+            JsonElement? pcPage = await owner.Json($"/api/things/{pcId}");
+            pageOwn = pcPage?.ValueKind == JsonValueKind.Object ? OwnValues(pcPage.Value.GetProperty("properties")) : "";
+            twinOwn = twinRead && pageOwn.Length > 0 && OwnValues(twin!.Value.GetProperty("properties")) == pageOwn;
+        }
+
         byte[] twinScreen = twinRead ? twin!.Value.GetProperty("screen").GetBytesFromBase64() : [];
         byte[] twinValues = twinRead ? twin!.Value.GetProperty("values").GetBytesFromBase64() : [];
         byte[] twinHistories = twinRead ? twin!.Value.GetProperty("histories").GetBytesFromBase64() : [];
-        // its own values: those of the controller's page, as many and the same (its readings may not have come yet: its sys values have)
-        string OwnValues(JsonElement list) => string.Join(" ", list.EnumerateArray()
-            .Select(p => p.GetProperty("driver").GetString() + "." + p.GetProperty("name").GetString() + "=" + p.GetProperty("value").GetString()).Order());
-        JsonElement? pcPage = await owner.Json($"/api/things/{pcId}");
-        string pageOwn = pcPage?.ValueKind == JsonValueKind.Object ? OwnValues(pcPage.Value.GetProperty("properties")) : "";
-        bool twinOwn = twinRead && pageOwn.Length > 0 && OwnValues(twin!.Value.GetProperty("properties")) == pageOwn;
         JsonElement twinView = (await owner.Json("/api/screens"))?.EnumerateArray()
             .FirstOrDefault(v => v.GetProperty("thingId").GetString() == pcId && v.GetProperty("device").GetString() == "lcd1") ?? default;
         string twinKey = twinView.ValueKind == JsonValueKind.Object ? twinView.GetProperty("twin").GetString() ?? "" : "";
@@ -1253,10 +1286,11 @@ try
         await StopServer();
         await StartServer();
         Check("after a restart the address is still blocked (kept in PostgreSQL)", (int)(await bad.Get("/")).StatusCode == 403);
+        // The lockout counts per network: the stranger's wrong passwords locked the stranger out, not the person.
         using Browser elsewhere = new Browser(site, "203.0.113.22");
-        HttpResponseMessage stillLocked = await elsewhere.Post("/api/auth/login", new { email = victim, password = "the victim rig password" });
-        Check("after a restart the account is still locked, even for the right password (kept in PostgreSQL)",
-            (int)stillLocked.StatusCode == 423 && await Code(stillLocked) == "locked", $"{(int)stillLocked.StatusCode}");
+        HttpResponseMessage person = await elsewhere.Post("/api/auth/login", new { email = victim, password = "the victim rig password" });
+        Check("the person signs in from another network: a stranger's wrong passwords lock the stranger out, not the person",
+            person.StatusCode == HttpStatusCode.OK, $"{(int)person.StatusCode} {await Code(person)}");
         JsonElement? kept = await owner.Json($"/api/things/{thingId}");
         Check("after a restart the session, the thing and its three properties are there, no wish left",
             kept?.GetProperty("thing").GetProperty("name").GetString() == "Kitchen" && kept?.GetProperty("properties").GetArrayLength() == 3 &&
@@ -1334,6 +1368,10 @@ try
     {
         HttpResponseMessage lift = await admin.Send(HttpMethod.Delete, $"/admin/api/protection/blocks/{block.Value.GetProperty("id").GetString()}", null);
         Check("admin: lift the block -> the address gets the page again", lift.StatusCode == HttpStatusCode.OK && (await bad.Get("/")).StatusCode == HttpStatusCode.OK);
+        // Its lockout came through the restart above: from the stranger's address the account stays locked, the right password too.
+        HttpResponseMessage stillLocked = await bad.Post("/api/auth/login", new { email = victim, password = "the victim rig password" });
+        Check("after a restart the account is still locked from the stranger's address, even for the right password (kept in PostgreSQL)",
+            (int)stillLocked.StatusCode == 423 && await Code(stillLocked) == "locked", $"{(int)stillLocked.StatusCode}");
     }
 
     // A scanner: its probe answers a plain 404 and lands in the guard's journal; the admin blocks it by hand.
@@ -1405,11 +1443,52 @@ try
         Check("the strict rate limit answers 429 rate_limited", first429 > 0 && code429 == "rate_limited", $"at request {first429}");
     }
 
+    // My data, whole: the export holds my dashboards and the firmware built and sent for me, and they go with the account.
+    // The rig's other dashboards are deleted by now: this one stays to the end.
+    HttpResponseMessage keptToTheEnd = await owner.Post("/api/dashboards", new { name = "Kept to the end" });
+    JsonElement? exportAll = await owner.Json("/api/me/export");
+    int Listed(string name) => exportAll?.TryGetProperty(name, out JsonElement a) == true && a.ValueKind == JsonValueKind.Array ? a.GetArrayLength() : -1;
+    bool exportsKept = Listed("dashboards") >= 1 &&
+                       exportAll?.GetProperty("dashboards").EnumerateArray().Any(d => d.GetProperty("name").GetString() == "Kept to the end") == true;
+    Check("GET /api/me/export holds my dashboards, the firmware built for me and the firmware sent over the air",
+        keptToTheEnd.StatusCode == HttpStatusCode.Created && exportsKept && Listed("builds") >= 1 && Listed("updates") >= 0,
+        $"{(int)keptToTheEnd.StatusCode}: dashboards {Listed("dashboards")}, builds {Listed("builds")}, updates {Listed("updates")}");
+    List<string> builtFor = exportAll?.GetProperty("builds").EnumerateArray().Select(b => b.GetProperty("id").GetString() ?? "").ToList() ?? [];
+    string firmwareWork = Path.Combine(run, "firmware");
+
     // Delete my account: it takes its things.
     HttpResponseMessage del = await owner.Send(HttpMethod.Delete, "/api/me", new { password = password3 });
     HttpResponseMessage afterDel = await owner.Post("/api/auth/login", new { email, password = password3 });
     Check("delete my account -> 200, then sign-in -> 401", del.StatusCode == HttpStatusCode.OK && (int)afterDel.StatusCode == 401);
     Check("delete my account -> my board's token is refused", (int)(await board.Post("/api/thing/report", Report("22.2", "true"))).StatusCode == 401);
+    {
+        await using NpgsqlConnection c = new NpgsqlConnection(connection);
+        await c.OpenAsync();
+        List<string> left = new List<string>();
+        foreach (string table in new[] { "things", "dashboards", "firmware_builds", "firmware_updates" })
+        {
+            await using NpgsqlCommand cmd = new NpgsqlCommand($"SELECT count(*) FROM {table} WHERE owner_id = @id", c);
+            cmd.Parameters.AddWithValue("id", Guid.Parse(ownerId));
+            long n = (long)(await cmd.ExecuteScalarAsync())!;
+            if (n > 0)
+            {
+                left.Add($"{table} {n}");
+            }
+        }
+
+        await using (NpgsqlCommand cmd = new NpgsqlCommand("SELECT count(*) FROM readings r WHERE NOT EXISTS (SELECT 1 FROM things t WHERE t.id = r.thing_id)", c))
+        {
+            long n = (long)(await cmd.ExecuteScalarAsync())!;
+            if (n > 0)
+            {
+                left.Add($"readings of no thing {n}");
+            }
+        }
+
+        List<string> logs = builtFor.Where(id => File.Exists(Path.Combine(firmwareWork, "logs", Guid.Parse(id).ToString("n") + ".txt"))).ToList();
+        Check("delete my account -> my things and their readings, my dashboards, my builds and their logs, my updates are gone",
+            left.Count == 0 && logs.Count == 0 && builtFor.Count >= 1, string.Join(", ", left.Concat(logs.Select(l => "log " + l))));
+    }
 
     HttpResponseMessage adminLogout = await admin.Post("/admin/api/logout", new { });
     Check("admin sign-out -> the admin session ends", adminLogout.StatusCode == HttpStatusCode.OK && (int)(await admin.Get("/admin/api/users")).StatusCode == 401);

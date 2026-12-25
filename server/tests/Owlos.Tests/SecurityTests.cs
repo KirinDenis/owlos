@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Owlos.Application;
 using Owlos.Domain;
@@ -69,27 +70,27 @@ public class TotpTests
 public class HasherTests
 {
     [Fact]
-    public void Hash_keeps_its_parameters_and_verifies()
+    public async Task Hash_keeps_its_parameters_and_verifies()
     {
         Pbkdf2Hasher h = new Pbkdf2Hasher(Options.Create(new AccountsOptions { Iterations = 1000 }));
-        string stored = h.Hash("correct horse battery");
+        string stored = await h.Hash("correct horse battery");
         string[] parts = stored.Split('$');
         Assert.Equal("pbkdf2-sha256", parts[0]);
         Assert.Equal("1000", parts[1]);
         Assert.Equal(16, Convert.FromBase64String(parts[2]).Length);
         Assert.Equal(32, Convert.FromBase64String(parts[3]).Length);
-        Assert.Equal((true, false), h.Verify("correct horse battery", stored));
-        Assert.Equal((false, false), h.Verify("wrong", stored));
-        Assert.NotEqual(stored, h.Hash("correct horse battery"));   // a new salt every time
-        Assert.Equal((false, false), h.Verify("x", "garbage"));
+        Assert.Equal((true, false), await h.Verify("correct horse battery", stored));
+        Assert.Equal((false, false), await h.Verify("wrong", stored));
+        Assert.NotEqual(stored, await h.Hash("correct horse battery"));   // a new salt every time
+        Assert.Equal((false, false), await h.Verify("x", "garbage"));
     }
 
     [Fact]
-    public void Default_is_600000_and_older_hashes_ask_for_a_rehash()
+    public async Task Default_is_600000_and_older_hashes_ask_for_a_rehash()
     {
         Assert.Equal(600_000, Pbkdf2Hasher.DefaultIterations);
-        string old = new Pbkdf2Hasher(Options.Create(new AccountsOptions { Iterations = 1000 })).Hash("correct horse battery");
-        Assert.Equal((true, true), new Pbkdf2Hasher(Options.Create(new AccountsOptions { Iterations = 2000 })).Verify("correct horse battery", old));
+        string old = await new Pbkdf2Hasher(Options.Create(new AccountsOptions { Iterations = 1000 })).Hash("correct horse battery");
+        Assert.Equal((true, true), await new Pbkdf2Hasher(Options.Create(new AccountsOptions { Iterations = 2000 })).Verify("correct horse battery", old));
     }
 }
 
@@ -211,7 +212,7 @@ public class ServerRuleTests
         Microsoft.AspNetCore.RateLimiting.RateLimiterOptions o = new Microsoft.AspNetCore.RateLimiting.RateLimiterOptions();
         RateLimits.Configure(o, new LimitsOptions { GlobalPerMinute = 3, AuthPerMinute = 2, StrictPerMinute = 1 });
         ServiceCollection services = new ServiceCollection();
-        services.AddSingleton(new ClientAddresses(Options.Create(new NetOptions())));
+        services.AddSingleton(new ClientAddresses(Options.Create(new NetOptions()), NullLogger<ClientAddresses>.Instance));
         IServiceProvider sp = services.BuildServiceProvider();
         HttpContext one = From("198.51.100.1");
         HttpContext two = From("198.51.100.2");
@@ -241,12 +242,28 @@ public class ServerRuleTests
     [Fact]
     public void X_Forwarded_For_counts_only_from_a_listed_proxy()
     {
-        ClientAddresses a = new ClientAddresses(Options.Create(new NetOptions { Proxies = new[] { "127.0.0.1", "10.0.0.0/8" } }));
-        Assert.Equal("203.0.113.7", a.Of(From("127.0.0.1", "203.0.113.7")));
+        ClientAddresses a = new ClientAddresses(Options.Create(new NetOptions { Proxies = new[] { "10.0.0.0/8" } }), NullLogger<ClientAddresses>.Instance);
+        Assert.Equal("203.0.113.7", a.Of(From("127.0.0.1", "203.0.113.7")));                    // the machine itself is always one
         Assert.Equal("203.0.113.7", a.Of(From("127.0.0.1", "1.2.3.4, 203.0.113.7, 10.0.0.5")));   // the nearest that is not a proxy
         Assert.Equal("198.51.100.1", a.Of(From("198.51.100.1", "203.0.113.7")));                 // not a proxy: its own
         Assert.Equal("127.0.0.1", a.Of(From("127.0.0.1")));
         Assert.Equal("127.0.0.1", a.Of(From("::ffff:127.0.0.1", "garbage")));
+    }
+
+    [Fact]
+    public void Nothing_listed_the_machine_itself_is_a_proxy_and_an_unlisted_one_is_said_once()
+    {
+        ListLogger<ClientAddresses> log = new ListLogger<ClientAddresses>();
+        ClientAddresses a = new ClientAddresses(Options.Create(new NetOptions()), log);
+        Assert.Equal("203.0.113.7", a.Of(From("127.0.0.1", "203.0.113.7")));   // Caddy on the same machine
+        Assert.Equal("203.0.113.7", a.Of(From("::1", "203.0.113.7")));
+        Assert.Empty(log.Lines);
+        Assert.Equal("172.17.0.2", a.Of(From("172.17.0.2", "203.0.113.7")));   // a proxy in a container, not listed: its own
+        Assert.Equal("172.17.0.2", a.Of(From("172.17.0.2", "203.0.113.8")));
+        Assert.Single(log.Lines);
+        Assert.Contains("172.17.0.2", log.Lines[0]);
+        Assert.Equal("198.51.100.1", a.Of(From("198.51.100.1", "203.0.113.7"))); // anyone on the internet may send the header
+        Assert.Single(log.Lines);
     }
 
     [Fact]
@@ -414,10 +431,69 @@ public class LockoutTests
 
         // A restart: a new throttle over the same store.
         LoginThrottle again = new LoginThrottle(h.Locks, h.Clock);
-        Assert.NotNull(await again.Waiting(Accounts.LockKey(h.Key("owner@example.com"))));
+        Assert.NotNull(await again.Waiting(Accounts.LockKeys(h.Key("owner@example.com"), h.Caller)));
         h.Clock.Advance(TimeSpan.FromMinutes(16));
-        Assert.Null(await again.Waiting(Accounts.LockKey(h.Key("owner@example.com"))));
+        Assert.Null(await again.Waiting(Accounts.LockKeys(h.Key("owner@example.com"), h.Caller)));
         Assert.True((await h.Login("owner@example.com")).Ok);
+    }
+
+    [Fact]
+    public async Task A_stranger_s_wrong_passwords_lock_the_stranger_out_not_the_person()
+    {
+        Harness h = new Harness();
+        await h.Person("owner@example.com");
+        Caller stranger = new Caller("198.51.100.7", "a script");
+        for (int i = 0; i < LoginThrottle.MaxFails; i++)
+        {
+            await From(h, stranger, "wrong password x");
+        }
+
+        Assert.Equal(Errors.Locked, (await From(h, stranger, Harness.Password)).Error?.Code);   // there even the right one waits
+        Assert.True((await h.Login("owner@example.com")).Ok);                                      // the person, from home, does not
+    }
+
+    [Fact]
+    public async Task A_guess_spread_over_many_networks_locks_the_account_everywhere()
+    {
+        Harness h = new Harness();
+        await h.Person("owner@example.com");
+        for (int n = 0; n < LoginThrottle.MaxFailsEverywhere / LoginThrottle.MaxFails; n++)
+        {
+            Caller one = new Caller($"198.51.100.{10 + n}", "a script");
+            for (int i = 0; i < LoginThrottle.MaxFails; i++)
+            {
+                await From(h, one, "wrong password x");
+            }
+        }
+
+        Assert.Equal(Errors.Locked, (await h.Login("owner@example.com")).Error?.Code);
+        h.Clock.Advance(TimeSpan.FromMinutes(16));
+        Assert.True((await h.Login("owner@example.com")).Ok);
+    }
+
+    [Fact]
+    public async Task Wrong_passwords_on_the_public_sign_in_never_lock_the_admin_page_s()
+    {
+        Harness h = new Harness();
+        await h.Person("owner@example.com");
+        for (int i = 0; i < LoginThrottle.MaxFailsEverywhere; i++)
+        {
+            await From(h, new Caller($"198.51.100.{10 + i}", "a script"), "wrong password x");
+        }
+
+        LockKeys page = Accounts.LockKeys(h.Key("owner@example.com"), h.Caller, admin: true);
+        Assert.NotNull(await h.A.Throttle.Waiting(Accounts.LockKeys(h.Key("owner@example.com"), h.Caller)));
+        Assert.Null(await h.A.Throttle.Waiting(page));
+    }
+
+    [Fact]
+    public void A_network_is_an_ipv4_address_or_an_ipv6_slash_64()
+    {
+        Assert.Equal("198.51.100.7", Accounts.Network("198.51.100.7"));
+        Assert.Equal("198.51.100.7", Accounts.Network("::ffff:198.51.100.7"));
+        Assert.Equal(Accounts.Network("2001:db8:1:2:aaaa::1"), Accounts.Network("2001:db8:1:2:bbbb:cccc:dddd:2"));
+        Assert.NotEqual(Accounts.Network("2001:db8:1:2::1"), Accounts.Network("2001:db8:1:3::1"));
+        Assert.Equal("cli", Accounts.Network("cli"));
     }
 
     [Fact]
@@ -425,11 +501,16 @@ public class LockoutTests
     {
         Harness h = new Harness();
         LoginThrottle t = new LoginThrottle(h.Locks, h.Clock);
-        await t.Fail("login:AA");
+        await t.Fail(new LockKeys("login:AA:198.51.100.7", "login:AA"));
         h.Clock.Advance(TimeSpan.FromMinutes(20));
-        Assert.Equal(1, await t.Sweep());
+        Assert.Equal(0, await t.Sweep());                                      // kept a day: the mails' day is the longest window
+        h.Clock.Advance(LoginThrottle.MailDay);
+        Assert.Equal(2, await t.Sweep());
         Assert.Equal(1, await h.Locks.AddFail("login:AA", h.Clock.UtcNow, TimeSpan.FromMinutes(15)));
     }
+
+    private static Task<Result<SignedIn>> From(Harness h, Caller caller, string password) =>
+        new Login(h.A).Handle(new LoginRequest("owner@example.com", password, null), caller);
 }
 
 public class GuardJournalTests
@@ -528,7 +609,7 @@ public class BodyLimitTests
         Harness h = new Harness();
         IpGuard guard = Harness.Guard(h.Bans, h.Clock);
         Shield shield = new Shield(Options.Create(new SiteOptions { Url = "http://site.test" }), Options.Create(new AdminOptions()),
-                                   new ClientAddresses(Options.Create(new NetOptions())), guard);
+                                   new ClientAddresses(Options.Create(new NetOptions()), NullLogger<ClientAddresses>.Instance), guard);
         return (shield, guard);
     }
 

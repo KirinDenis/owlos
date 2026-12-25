@@ -91,7 +91,14 @@ public class DashboardTests
             Tile(TileKind.Value, 3, 0, 2, 1, "humidity"),
         }))).Error?.Message;
         Assert.StartsWith("Tile 2 is off the grid", off);
-        string? onTop = (await r.Save.Handle(r.Me, d.Id, new DashboardRequest("Hall", 4, new[]
+        // so far off that its X and its width overflow a sum: refused the same, not a crash
+        foreach (TileRequest far in new[] { Tile(TileKind.Value, int.MaxValue - 1, 0, 5, 1, "temperature"), Tile(TileKind.Value, 0, int.MaxValue, 1, 2, "temperature") })
+        {
+            Result<DashboardView> huge = await r.Save.Handle(r.Me, d.Id, new DashboardRequest("Hall", 4, new[] { far }));
+            Assert.StartsWith("Tile 1 is off the grid", huge.Error?.Message);
+        }
+
+        string? onTop =(await r.Save.Handle(r.Me, d.Id, new DashboardRequest("Hall", 4, new[]
         {
             Tile(TileKind.Graph, 0, 0, 2, 2, "temperature"),
             Tile(TileKind.Value, 1, 1, 1, 1, "humidity"),
@@ -152,7 +159,7 @@ public class DashboardTests
             new ReportedProperty("air", "state", "text", "read", "", "ok"),
             new ReportedProperty("light", "on", "bool", "write", "", "false"))).Ok);
         return new Rig(h, me, t, new ListDashboards(h.Dashboards), new GetDashboard(h.Dashboards), new AddDashboard(h.A, h.Dashboards),
-            new SaveDashboard(h.A, h.Dashboards, h.ThingsOptions), new DeleteDashboard(h.A, h.Dashboards));
+            new SaveDashboard(h.A, h.Dashboards, h.Screens, h.ThingsOptions), new DeleteDashboard(h.A, h.Dashboards));
     }
 
     private static List<LiveEvent> Drain(LiveSubscription news)

@@ -37,7 +37,7 @@ public sealed class Register
         }
 
         byte[] key = _accounts.EmailKeys.Of(email);
-        string hash = _accounts.Hasher.Hash(r.Password!);   // always, so a known address answers as slowly as a new one
+        string hash = await _accounts.Hasher.Hash(r.Password!);   // always, so a known address answers as slowly as a new one
         User? existing = await _accounts.Users.ByEmailKey(key);
         if (existing is null)
         {
@@ -45,8 +45,12 @@ public sealed class Register
             if (await _accounts.Users.Add(user))
             {
                 await _accounts.Log(user.Id, Activity.Register, caller);
-                string token = await _accounts.IssueToken(user.Id, TokenPurpose.VerifyEmail);
-                await _accounts.Mailer.Send(Mails.Verify(email, name, _accounts.Link("verify", token)));
+                if (await _accounts.Throttle.MayMail(key))
+                {
+                    string token = await _accounts.IssueToken(user.Id, TokenPurpose.VerifyEmail);
+                    await _accounts.Mailer.Send(Mails.Verify(email, _accounts.Link("verify", token)));
+                }
+
                 return Done.Ok;
             }
 
@@ -54,7 +58,7 @@ public sealed class Register
         }
 
         // The address has an account: the mail to what was typed says so, the asker hears "check your mail" as always.
-        if (existing is { IsActive: true })
+        if (existing is { IsActive: true } && await _accounts.Throttle.MayMail(key))
         {
             string token = await _accounts.IssueToken(existing.Id, TokenPurpose.ResetPassword);
             await _accounts.Mailer.Send(Mails.AlreadyRegistered(email, _accounts.Link("reset", token)));
@@ -134,8 +138,9 @@ public sealed record SignedIn(string Token, Session Session, User User);
 /// <summary>
 /// POST /api/auth/login, and the admin's sign-in (Admin = true: an admin
 /// session, 30 minutes idle, 8 hours at most). A wrong e-mail and a wrong
-/// password are the same answer; 5 of them in 15 minutes lock the e-mail for
-/// 15. An admin account needs its TOTP code, here too - unless
+/// password are the same answer; 5 of them in 15 minutes from one network
+/// lock the e-mail there for 15, 50 from everywhere lock it everywhere
+/// (LoginThrottle), the admin's sign-in counted apart. An admin account needs its TOTP code, here too - unless
 /// Admin:RequireTotp=false (a developer's machine; the server warns loudly at start).
 /// </summary>
 public sealed class Login
@@ -152,12 +157,12 @@ public sealed class Login
         string password = r.Password ?? "";
         if (!_accounts.EmailKeys.TryOf(r.Email, out byte[]? emailKey) || password.Length > PasswordPolicy.MaxLength)
         {
-            _accounts.SpendTime(Accounts.Trim(password, PasswordPolicy.MaxLength));
+            await _accounts.SpendTime(Accounts.Trim(password, PasswordPolicy.MaxLength));
             return Fails.BadPassword;
         }
 
-        string key = Accounts.LockKey(emailKey);
-        if (await _accounts.Throttle.Waiting(key) is { } wait)
+        LockKeys keys = Accounts.LockKeys(emailKey, caller, admin);
+        if (await _accounts.Throttle.Waiting(keys) is { } wait)
         {
             return Fails.Locked(wait);
         }
@@ -167,11 +172,11 @@ public sealed class Login
         bool rehash = false;
         if (user?.PasswordHash is { } stored && user.State != UserState.Deleted)
         {
-            (ok, rehash) = _accounts.Hasher.Verify(password, stored);
+            (ok, rehash) = await _accounts.Hasher.Verify(password, stored);
         }
         else
         {
-            _accounts.SpendTime(password);
+            await _accounts.SpendTime(password);
         }
 
         // An admin's sign-in is for admins only: anyone else is simply a wrong password there.
@@ -183,7 +188,7 @@ public sealed class Login
         if (!ok)
         {
             await _accounts.Log(user?.Id, Activity.LoginFailed, caller, admin ? "admin" : null);
-            return await _accounts.Throttle.Fail(key) is { } locked ? Fails.Locked(locked) : Fails.BadPassword;
+            return await _accounts.Throttle.Fail(keys) is { } locked ? Fails.Locked(locked) : Fails.BadPassword;
         }
 
         if (user!.State == UserState.Blocked)
@@ -201,18 +206,27 @@ public sealed class Login
             if (!await _accounts.CheckTotp(user.Id, r.Totp))
             {
                 await _accounts.Log(user.Id, Activity.LoginFailed, caller, "totp");
-                return await _accounts.Throttle.Fail(key) is { } locked ? Fails.Locked(locked) : Fails.BadTotp;
+                return await _accounts.Throttle.Fail(keys) is { } locked ? Fails.Locked(locked) : Fails.BadTotp;
             }
         }
 
-        await _accounts.Throttle.Clear(key);
+        await _accounts.Throttle.Clear(keys);
+        // Only the columns the sign-in changes: the row was read before the password's slow check, and an admin may have
+        // blocked the account, or the person renamed it, since - a whole row written back would undo that.
         if (rehash)
         {
-            user.SetPassword(_accounts.Hasher.Hash(password));
+            string hash = await _accounts.Hasher.Hash(password);
+            if (await _accounts.Users.ChangePasswordHash(user.Id, user.PasswordHash!, hash))
+            {
+                user.SetPassword(hash);
+            }
         }
 
-        user.Seen(_accounts.Now);
-        await _accounts.Users.Update(user);
+        if (user.Seen(_accounts.Now))
+        {
+            await _accounts.Users.MarkSeen(user.Id, user.LastSeen!.Value);
+        }
+
         NewSession s = await _accounts.StartSession(user, admin ? SessionKind.Admin : SessionKind.User, caller);
         await _accounts.Log(user.Id, admin ? Activity.AdminLogin : Activity.Login, caller,
                     user.Role == Role.Admin && !_accounts.RequireTotp ? "without totp (RequireTotp=0)" : null);
@@ -273,7 +287,8 @@ public sealed class Authenticate
 
         if (user.Seen(now))
         {
-            await _accounts.Users.Update(user);
+            // last_seen alone: a whole row written back would undo a block or a rename made since it was read
+            await _accounts.Users.MarkSeen(user.Id, now);
         }
 
         return Result<Authed>.Success(new Authed(user, s, refreshed));
@@ -349,8 +364,9 @@ public sealed class Recover
             return Fails.BadEmail;
         }
 
-        User? user = await _accounts.Users.ByEmailKey(_accounts.EmailKeys.Of(email));
-        if (user is not { IsActive: true })
+        byte[] key = _accounts.EmailKeys.Of(email);
+        User? user = await _accounts.Users.ByEmailKey(key);
+        if (user is not { IsActive: true } || !await _accounts.Throttle.MayMail(key))
         {
             return Done.Ok;
         }
@@ -411,11 +427,11 @@ public sealed class ResetPassword
             return Fails.BadToken;
         }
 
-        user.SetPassword(_accounts.Hasher.Hash(r.Password!));
+        user.SetPassword(await _accounts.Hasher.Hash(r.Password!));
         user.MarkVerified();
         await _accounts.Users.Update(user);
         await _accounts.Sessions.RemoveAllOf(user.Id);
-        await _accounts.Throttle.Clear(Accounts.LockKey(emailKey));
+        await _accounts.Throttle.ClearAll(Accounts.LockKeys(emailKey, caller));
         await _accounts.Log(user.Id, Activity.PasswordReset, caller);
         return Done.Ok;
     }

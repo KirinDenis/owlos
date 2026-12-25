@@ -174,4 +174,33 @@ public class PacketTests
             Assert.Equal(ErrorCode.NoSession, ErrorMessage.Read(new WireReader(PlainPacket.Body(error, h))).Code);
         }
     }
+
+    [Fact]
+    public void A_plain_error_to_a_hello_says_its_nonce_back_and_still_fits()
+    {
+        byte[] nonce = new byte[Packets.NonceSize];
+        for (int i = 0; i < nonce.Length; i++)
+        {
+            nonce[i] = (byte)(0xA0 + i);
+        }
+
+        string text = new string('x', 300);
+        foreach (int size in new[] { Packets.HeaderSize + Packets.HelloPrefixSize, 64, 76, 1400 })
+        {
+            byte[] error = ErrorMessage.PlainFor(ErrorCode.Refused, text, size, nonce);
+            Assert.True(error.Length <= size, $"{error.Length} > {size}");
+            Assert.True(PacketHeader.TryRead(error, out PacketHeader h));
+            WireReader r = new WireReader(PlainPacket.Body(error, h));
+            Assert.Equal(ErrorCode.Refused, ErrorMessage.Read(r).Code);
+            Assert.Equal(nonce, ErrorMessage.NonceOf(r));
+            Assert.True(r.AtEnd);
+        }
+
+        // without a nonce, as to anything but a HELLO: none to read
+        byte[] plain = ErrorMessage.PlainFor(ErrorCode.NoSession, "", 64);
+        Assert.True(PacketHeader.TryRead(plain, out PacketHeader ph));
+        WireReader pr = new WireReader(PlainPacket.Body(plain, ph));
+        ErrorMessage.Read(pr);
+        Assert.Null(ErrorMessage.NonceOf(pr));
+    }
 }

@@ -225,6 +225,26 @@ static const owl_cat_value d_ili9486_values[] = {
     { "brightness", OWL_INT, 1, "%" },
 };
 
+static const owl_cat_pin d_st7796_pins[] = {
+    { "sclk", 0 },
+    { "mosi", 0 },
+    { "cs", 0 },
+    { "dc", 0 },
+    { "rst", 1 },
+    { "bl", 1 },
+};
+static const owl_cat_option d_st7796_options[] = {
+    { "width", 480 },
+    { "height", 320 },
+    { "rotation", 1 },
+    { "invert", 0 },
+    { "bgr", 1 },
+    { "mhz", 40 },
+};
+static const owl_cat_value d_st7796_values[] = {
+    { "brightness", OWL_INT, 1, "%" },
+};
+
 static const owl_cat_pin d_st7789_pins[] = {
     { "sclk", 0 },
     { "mosi", 0 },
@@ -340,6 +360,9 @@ const owl_cat_driver owl_catalog[] = {
     { "ili9486", OWL_CAT_DISPLAY,
       d_ili9486_pins, 6, d_ili9486_options, 6, d_ili9486_values, 1,
       0, 0, 0, 0 },
+    { "st7796", OWL_CAT_DISPLAY,
+      d_st7796_pins, 6, d_st7796_options, 6, d_st7796_values, 1,
+      0, 0, 0, 0 },
     { "st7789", OWL_CAT_DISPLAY,
       d_st7789_pins, 6, d_st7789_options, 6, d_st7789_values, 1,
       0, 0, 0, 0 },
@@ -354,4 +377,4 @@ const owl_cat_driver owl_catalog[] = {
       0, 0, 0, 0 },
 };
 
-const int owl_catalog_count = 22;
+const int owl_catalog_count = 23;

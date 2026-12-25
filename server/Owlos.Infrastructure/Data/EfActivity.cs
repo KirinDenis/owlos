@@ -51,6 +51,12 @@ public sealed class EfActivity : IActivity
         return erased;
     }
 
+    public async Task<int> RemoveBefore(DateTimeOffset cut)
+    {
+        await using OwlosDb db = await _factory.CreateDbContextAsync();
+        return await db.Activity.Where(a => a.At < cut).ExecuteDeleteAsync();
+    }
+
     /// <summary>How many of one kind each day (UTC) since then - the admin's graphs; counted here from the times alone.</summary>
     public async Task<IReadOnlyList<DayCount>> PerDay(string kind, DateTimeOffset since)
     {

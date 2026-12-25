@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using Owlos.Application;
 using Owlos.Domain;
 
@@ -99,6 +100,92 @@ public class FirmwareBuildTests
         FirmwareBuild done = (await rig.H.Builds.ById(b.Id))!;
         Assert.Equal((BuildState.Done, true, 555L), (done.State, done.Cached, done.Size));
         Assert.Equal(0, rig.H.Builder.Builds);
+    }
+
+    [Fact]
+    public async Task A_build_is_built_from_the_sources_as_they_are_when_its_turn_comes_and_named_by_them()
+    {
+        ScreenTests.Rig rig = await ScreenTests.Ready();
+        BuildView asked = (await rig.H.StartBuild().Handle(rig.Me, rig.Thing.Id)).Value!;
+        string before = (await rig.H.Builds.ById(asked.Id))!.Key;
+        rig.H.Builder.Sources = "sources 2";                                       // the server's sources change while it waits
+
+        Assert.True(await rig.H.Queue.RunNext(CancellationToken.None));
+
+        FirmwareBuild built = (await rig.H.Builds.ById(asked.Id))!;
+        Assert.NotEqual(before, built.Key);
+        Assert.Equal("0.1.0+" + built.Key[..FirmwareBuild.IdLength], built.Version);
+        Assert.Equal((BuildState.Done, false), (built.State, built.Cached));
+        Assert.NotNull(rig.H.Builder.Kept(built.Key));                             // the firmware is kept under the key of what it was built from
+        Assert.Null(rig.H.Builder.Kept(before));
+        Assert.Contains("The sources changed while this build waited", rig.H.Builder.LogOf(asked.Id));
+        Assert.Equal(built.Version, (await rig.H.GetBuild().Handle(rig.Me, asked.Id)).Value!.Version);
+    }
+
+    [Fact]
+    public async Task Deleting_the_account_takes_its_dashboards_and_the_firmware_built_and_sent_for_it_which_its_export_holds()
+    {
+        ScreenTests.Rig rig = await ScreenTests.Ready();
+        Guid dashboard = await ScreenTests.Dashboard(rig);
+        BuildView asked = (await rig.H.StartBuild().Handle(rig.Me, rig.Thing.Id)).Value!;
+        Assert.True(await rig.H.Queue.RunNext(CancellationToken.None));
+        FirmwareBuild built = (await rig.H.Builds.ById(asked.Id))!;
+        FirmwareUpdate sent = FirmwareUpdate.Ask(Guid.NewGuid(), rig.Me.User.Id, rig.Thing.Id, built.Id, built.Version, "0.1.0", built.Size, rig.H.Clock.UtcNow);
+        await rig.H.Updates.Add(sent);
+        // another person built the same key: that firmware stays for them
+        (Authed other, Thing shelf) = await Another(rig.H, "other@example.com");
+        FirmwareBuild theirs = FirmwareBuild.Queue(Guid.NewGuid(), other.User.Id, shelf.Id, "esp32", built.Key, built.Version, built.Commit, false, rig.H.Clock.UtcNow);
+        await rig.H.Builds.Add(theirs);
+
+        ExportView export = (await rig.H.ExportData().Handle(rig.Me, rig.H.Caller)).Value!;
+        Assert.Equal(dashboard, Assert.Single(export.Dashboards).Id);
+        Assert.Equal(built.Id, Assert.Single(export.Builds).Id);
+        Assert.Equal(sent.Id, Assert.Single(export.Updates).Id);
+
+        Assert.True((await rig.H.DeleteAccount().Handle(rig.Me, new DeleteAccountRequest(Harness.Password), rig.H.Caller)).Ok);
+
+        Assert.Empty(await rig.H.Dashboards.ListOf(rig.Me.User.Id));
+        Assert.Empty(await rig.H.Builds.OfOwner(rig.Me.User.Id));
+        Assert.Empty(await rig.H.Updates.OfOwner(rig.Me.User.Id));
+        Assert.NotNull(await rig.H.Builds.ById(theirs.Id));
+        (IReadOnlyCollection<Guid> Builds, IReadOnlyCollection<string> Keys) wiped = rig.H.Builder.Wiped!.Value;
+        Assert.Equal(new[] { built.Id }, wiped.Builds);                           // its log
+        Assert.Empty(wiped.Keys);                                                  // the key another build has stays
+        Assert.Equal("", rig.H.Builder.LogOf(built.Id));
+    }
+
+    [Fact]
+    public async Task Deleting_the_account_takes_the_firmware_and_screens_of_a_key_no_other_build_has()
+    {
+        ScreenTests.Rig rig = await ScreenTests.Ready();
+        BuildView asked = (await rig.H.StartBuild().Handle(rig.Me, rig.Thing.Id)).Value!;
+        Assert.True(await rig.H.Queue.RunNext(CancellationToken.None));
+        FirmwareBuild built = (await rig.H.Builds.ById(asked.Id))!;
+        Assert.NotNull(rig.H.Builder.Kept(built.Key));
+
+        Assert.True((await rig.H.DeleteAccount().Handle(rig.Me, new DeleteAccountRequest(Harness.Password), rig.H.Caller)).Ok);
+
+        Assert.Equal(new[] { built.Key }, rig.H.Builder.Wiped!.Value.Keys);
+        Assert.Null(rig.H.Builder.Kept(built.Key));
+    }
+
+    [Fact]
+    public async Task A_build_whose_account_was_deleted_while_it_was_built_is_let_finish_and_writes_no_row_again()
+    {
+        ScreenTests.Rig rig = await ScreenTests.Ready();
+        rig.H.Builder.Hold = true;
+        BuildView asked = (await rig.H.StartBuild().Handle(rig.Me, rig.Thing.Id)).Value!;
+        Task<bool> running = rig.H.Queue.RunNext(CancellationToken.None);
+        for (int i = 0; i < 200 && (await rig.H.Builds.ById(asked.Id))?.State != BuildState.Running; i++)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.True((await rig.H.DeleteAccount().Handle(rig.Me, new DeleteAccountRequest(Harness.Password), rig.H.Caller)).Ok);
+        rig.H.Builder.Release();
+
+        Assert.True(await running);                                                // no throw: its row is gone, and stays gone
+        Assert.Null(await rig.H.Builds.ById(asked.Id));
     }
 
     [Fact]
@@ -291,5 +378,32 @@ public class FirmwareBuildTests
         Assert.Equal(FirmwareBuild.MaxError, b.Error.Length);
         Assert.True(b.Over);
         Assert.Equal("failed", FirmwareQueue.StateWord(b.State));
+    }
+
+    [Fact]
+    public async Task A_firmware_nobody_built_or_took_for_a_month_goes_unless_it_goes_over_the_air()
+    {
+        Harness h = new Harness();
+        DateTimeOffset now = h.Clock.UtcNow;
+        string old = new string('a', FirmwareBuild.KeyLength);
+        string sent = new string('b', FirmwareBuild.KeyLength);
+        string recent = new string('c', FirmwareBuild.KeyLength);
+        Guid sentBuild = Guid.NewGuid();
+        foreach ((Guid id, string key, int days) in new[] { (Guid.NewGuid(), old, 40), (sentBuild, sent, 40), (Guid.NewGuid(), recent, 5) })
+        {
+            FirmwareBuild b = FirmwareBuild.Queue(id, Guid.NewGuid(), Guid.NewGuid(), "esp32", key, "0.1.0", "", false, now.AddDays(-days));
+            b.Finish(1000, now.AddDays(-days));
+            await h.Builds.Add(b);
+            h.Builder.Keep(key, 1000);
+        }
+
+        // the controller it goes to has been offline for weeks: its update still waits for it
+        await h.Updates.Add(FirmwareUpdate.Ask(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), sentBuild, "0.1.0", "0.0.9", 1000, now.AddDays(-35)));
+        int gone = await new ForgetOldBuilds(h.Builds, h.Updates, h.Builder, h.Clock, Options.Create(new FirmwareOptions())).Handle();
+        Assert.Equal(1, gone);
+        Assert.Null(h.Builder.Kept(old));
+        Assert.NotNull(h.Builder.Kept(sent));
+        Assert.NotNull(h.Builder.Kept(recent));
+        Assert.Equal(now.AddDays(-30), h.Builder.Forgot!.Value.Before);
     }
 }

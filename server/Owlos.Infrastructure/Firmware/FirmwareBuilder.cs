@@ -48,6 +48,7 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
     private readonly FirmwareSources _sources = new FirmwareSources();
     private readonly LogScrub _scrub;
     private readonly object _logLock = new object();
+    private bool _logFails;
     private readonly string _idf;
     private readonly string _tools;
     private readonly string _work;
@@ -101,6 +102,17 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
         WriteIfOther(Path.Combine(inputs, key + ".h"), screens);
         (string commit, bool dirty) = Git();
         return new FirmwareInputs(key, version, commit, dirty);
+    }
+
+    public FirmwareInputs? Again(FirmwareBuild build)
+    {
+        if (!IsKey(build.Key))
+        {
+            return null;
+        }
+
+        string screens = Path.Combine(_work, "inputs", build.Key + ".h");
+        return File.Exists(screens) ? Take(build.Chip, File.ReadAllText(screens)) : null;
     }
 
     public long? Kept(string key)
@@ -313,26 +325,143 @@ public sealed partial class FirmwareBuilder : IFirmwareBuilder
 
         lock (_logLock)
         {
-            string dir = Path.Combine(_work, "logs");
-            Directory.CreateDirectory(dir);
-            string file = LogFile(buildId);
-            long size = File.Exists(file) ? new FileInfo(file).Length : 0;
-            if (size >= MaxLog)
+            // This runs in the script's output handlers too, where an exception would end the whole server: a log that cannot be
+            // written (a full disk) loses its line, and the build goes on to its own end.
+            try
             {
-                // cut already
-                return;
+                string dir = Path.Combine(_work, "logs");
+                Directory.CreateDirectory(dir);
+                string file = LogFile(buildId);
+                long size = File.Exists(file) ? new FileInfo(file).Length : 0;
+                if (size >= MaxLog)
+                {
+                    // cut already
+                    return;
+                }
+
+                string add = text + "\n";
+                byte[] bytes = Encoding.UTF8.GetBytes(add);
+                if (size + bytes.Length >= MaxLog)
+                {
+                    // the line that reaches the end goes in, and the log says it ends: past MaxLog, nothing more is written
+                    bytes = Encoding.UTF8.GetBytes(add + "(the rest of the log is cut: it is too long)\n");
+                }
+
+                using FileStream s = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                s.Write(bytes);
+                _logFails = false;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (!_logFails)
+                {
+                    // once, until a line goes in again: a full disk would say it for every line
+                    _logFails = true;
+                    _log.LogWarning("firmware build {Id}: its log cannot be written, its lines are lost: {Why}", buildId, e.Message);
+                }
+            }
+        }
+    }
+
+    public int Forget(IReadOnlySet<string> keep, DateTimeOffset before)
+    {
+        int gone = 0;
+        DirectoryInfo builds = new DirectoryInfo(Path.Combine(_work, "builds"));
+        if (builds.Exists)
+        {
+            foreach (DirectoryInfo d in builds.EnumerateDirectories())
+            {
+                // KEY, or KEY.part: one a build packing it left when the server stopped
+                string key = d.Name.EndsWith(".part", StringComparison.Ordinal) ? d.Name[..^5] : d.Name;
+                if (!keep.Contains(key) && d.LastWriteTimeUtc < before.UtcDateTime && Gone(() => d.Delete(true)))
+                {
+                    gone++;
+                }
+            }
+        }
+
+        DirectoryInfo inputs = new DirectoryInfo(Path.Combine(_work, "inputs"));
+        if (inputs.Exists)
+        {
+            foreach (FileInfo f in inputs.EnumerateFiles("*.h"))
+            {
+                if (!keep.Contains(Path.GetFileNameWithoutExtension(f.Name)) && f.LastWriteTimeUtc < before.UtcDateTime && Gone(f.Delete))
+                {
+                    gone++;
+                }
+            }
+        }
+
+        DirectoryInfo logs = new DirectoryInfo(Path.Combine(_work, "logs"));
+        if (logs.Exists)
+        {
+            lock (_logLock)
+            {
+                foreach (FileInfo f in logs.EnumerateFiles("*.txt"))
+                {
+                    if (f.LastWriteTimeUtc < before.UtcDateTime && Gone(f.Delete))
+                    {
+                        gone++;
+                    }
+                }
+            }
+        }
+
+        return gone;
+    }
+
+    public int Wipe(IReadOnlyCollection<Guid> builds, IReadOnlyCollection<string> keys)
+    {
+        int gone = 0;
+        foreach (string key in keys)
+        {
+            if (!IsKey(key))
+            {
+                continue;
             }
 
-            string add = text + "\n";
-            byte[] bytes = Encoding.UTF8.GetBytes(add);
-            if (size + bytes.Length >= MaxLog)
+            foreach (string dir in new[] { Path.Combine(_work, "builds", key), Path.Combine(_work, "builds", key + ".part") })
             {
-                // the line that reaches the end goes in, and the log says it ends: past MaxLog, nothing more is written
-                bytes = Encoding.UTF8.GetBytes(add + "(the rest of the log is cut: it is too long)\n");
+                if (Directory.Exists(dir) && Gone(() => Directory.Delete(dir, true)))
+                {
+                    gone++;
+                }
             }
 
-            using FileStream s = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-            s.Write(bytes);
+            string screens = Path.Combine(_work, "inputs", key + ".h");
+            if (File.Exists(screens) && Gone(() => File.Delete(screens)))
+            {
+                gone++;
+            }
+        }
+
+        lock (_logLock)
+        {
+            foreach (Guid id in builds)
+            {
+                string log = LogFile(id);
+                if (File.Exists(log) && Gone(() => File.Delete(log)))
+                {
+                    gone++;
+                }
+            }
+        }
+
+        return gone;
+    }
+
+    /// <summary>Deletes; false when it could not (a file open, say): the next clean-up tries again.</summary>
+    private bool Gone(Action delete)
+    {
+        try
+        {
+            delete();
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log.LogDebug("an old firmware file stays for now: {Why}", e.Message);
+            return false;
         }
     }
 

@@ -5,7 +5,8 @@ namespace Owlos.Application;
 /// <summary>
 /// The server's firmware builds, one at a time and oldest first (docs/ARCHITECTURE.md 11.4): the background
 /// worker (Owlos.Server's FirmwareWorker) calls RunNext while builds wait, then sleeps until Wake. A build
-/// whose inputs were built while it waited takes that firmware, and nothing is compiled. Each change of a
+/// is built from the sources as they are when its turn comes, under their key; one whose inputs were built
+/// while it waited takes that firmware, and nothing is compiled. Each change of a
 /// build's state goes to its owner's live pages (LiveKind.Build).
 /// </summary>
 public sealed class FirmwareQueue
@@ -68,6 +69,14 @@ public sealed class FirmwareQueue
         if (next is null)
         {
             return false;
+        }
+
+        // Built from the sources as they are now: under their key and version, as the firmware will say it is.
+        FirmwareInputs? now = _builder.Again(next);
+        if (now is not null && now.Key != next.Key)
+        {
+            next.Retake(now.Key, now.Version, now.Commit, now.Dirty);
+            _builder.Say(next.Id, $"The sources changed while this build waited: it is built from them as they are now, firmware {next.Version}.");
         }
 
         long? kept = _builder.Kept(next.Key);

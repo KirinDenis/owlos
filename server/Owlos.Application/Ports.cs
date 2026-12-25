@@ -27,8 +27,17 @@ public interface IUsers
     Task<bool> Add(User user);
     /// <summary>False when a changed e-mail key turned out to be someone's (a race lost).</summary>
     Task<bool> Update(User user);
+    /// <summary>
+    /// Its last_seen alone, moved on to `at` (never back, never on a deleted account): a sign-in or a request writes nothing
+    /// else of a row another may have changed since it was read (a block, a new name).
+    /// </summary>
+    Task MarkSeen(Guid id, DateTimeOffset at);
+    /// <summary>Its password hash alone, and only while it is still `was`: false when it changed meanwhile (a reset, say).</summary>
+    Task<bool> ChangePasswordHash(Guid id, string was, string hash);
     Task<IReadOnlyList<User>> Search(UserQuery query, DateTimeOffset now);
     Task<UserStats> Stats(DateTimeOffset now);
+    /// <summary>Active accounts made before then whose address was never confirmed, the oldest first, at most limit of them.</summary>
+    Task<IReadOnlyList<User>> Unverified(DateTimeOffset before, int limit);
     /// <summary>The sign-in identities (Google later) of an account being deleted.</summary>
     Task RemoveIdentities(Guid userId);
 }
@@ -67,6 +76,8 @@ public interface IBans
     Task<int> CountSince(BanKind kind, string target, DateTimeOffset since);
     Task<Ban?> Lift(Guid id, DateTimeOffset now);
     Task<int> LiftAllOf(BanKind kind, string target, DateTimeOffset now);
+    /// <summary>Blocks that ended (lifted, or run out) and began before the cut: they make no next block longer any more - how many went.</summary>
+    Task<int> RemoveEnded(DateTimeOffset cut, DateTimeOffset now);
 }
 
 public interface IActivity
@@ -77,6 +88,8 @@ public interface IActivity
     Task Anonymise(Guid userId);
     /// <summary>Addresses older than the cut are erased (README.md 3, KeepDays).</summary>
     Task<int> EraseAddressesBefore(DateTimeOffset cut);
+    /// <summary>The activity older than the cut is erased (Privacy:KeepActivityDays) - how many went.</summary>
+    Task<int> RemoveBefore(DateTimeOffset cut);
     Task<IReadOnlyList<DayCount>> PerDay(string kind, DateTimeOffset since);
     /// <summary>The last sign-ins to the admin, made and refused (login_failed with detail "admin": a wrong password at the admin; "totp": an admin account's wrong code), newest first.</summary>
     Task<IReadOnlyList<ActivityEvent>> AdminSignIns(int limit);
@@ -93,8 +106,9 @@ public interface IAdminSecrets
 }
 
 /// <summary>
-/// The lockout's counts (LoginThrottle), by a key that holds no address
-/// ("login:" + the e-mail key in hex). Each call is one atomic step, so two
+/// The lockout's counts (LoginThrottle), by a key that holds no e-mail
+/// address (Accounts.LockKeys: "login:" or "admin:" + the e-mail key in hex,
+/// and for one network ":" + it). Each call is one atomic step, so two
 /// sign-ins at once cannot both count as the first.
 /// </summary>
 public interface ILoginLocks
@@ -134,8 +148,15 @@ public interface IThings
     /// <summary>The properties of all of a person's things at once (the list of controllers).</summary>
     Task<IReadOnlyList<ThingProperty>> PropertiesOf(Guid ownerId);
     Task<ThingProperty?> Property(Guid thingId, string driver, string name);
-    /// <summary>New properties are added, known ones written over (one thing's, after its report or a person's wish).</summary>
-    Task SaveProperties(Guid thingId, IReadOnlyList<ThingProperty> properties);
+    /// <summary>
+    /// What a report says of one thing's properties: new ones are added; of the known ones, what it says and only that (type, access,
+    /// unit, value, when, the last reading) - never a person's wish, which may be newer than what the report read.
+    /// </summary>
+    Task SaveReported(Guid thingId, IReadOnlyList<ThingProperty> properties);
+    /// <summary>A person's wish for a property: those two columns only, so a report going at the same time keeps its value.</summary>
+    Task Desire(Guid thingId, string driver, string name, string desired, DateTimeOffset at);
+    /// <summary>The wish made then is done or given up: forgotten - unless a newer one was made since, which stays.</summary>
+    Task WishDone(Guid thingId, string driver, string name, DateTimeOffset madeAt);
     /// <summary>
     /// The columns a report and the rest of a session set (board, firmware,
     /// declaration, the wiring it runs, last seen - which never goes back) and
@@ -178,9 +199,9 @@ public interface IMailer
 public interface IPasswordHasher
 {
     /// <summary>The hash with its parameters, as stored: "pbkdf2-sha256$600000$salt$hash".</summary>
-    string Hash(string password);
+    Task<string> Hash(string password);
     /// <summary>Whether it matches, and whether it was made with weaker parameters than today's.</summary>
-    (bool Ok, bool NeedsRehash) Verify(string password, string stored);
+    Task<(bool Ok, bool NeedsRehash)> Verify(string password, string stored);
 }
 
 public interface ITotp
@@ -253,6 +274,8 @@ public interface IDashboards
     Task Update(Dashboard dashboard);
     /// <summary>The dashboard; the screens that showed it show the clock.</summary>
     Task Remove(Guid id);
+    /// <summary>All of a person's (their account is deleted).</summary>
+    Task RemoveAllOf(Guid ownerId);
 }
 
 /// <summary>What the displays show (Screen), by controller and display device.</summary>
@@ -264,6 +287,8 @@ public interface IScreens
     Task Save(Screen screen);
     /// <summary>The screens of devices no longer in the controller's wiring.</summary>
     Task RemoveAllBut(Guid thingId, IReadOnlyList<string> deviceIds);
+    /// <summary>How many displays show this dashboard.</summary>
+    Task<int> Showing(Guid dashboardId);
 }
 
 /// <summary>
@@ -290,6 +315,14 @@ public interface IFirmwareBuilds
     Task<IReadOnlyList<FirmwareBuild>> Unfinished();
     /// <summary>The builds a person started since then that were compiled for them: one that took a firmware built before is free.</summary>
     Task<int> CountSince(Guid ownerId, DateTimeOffset since);
+    /// <summary>The keys whose firmware is still wanted: of the builds started since then, queued or running, or among these builds.</summary>
+    Task<IReadOnlySet<string>> KeysInUse(DateTimeOffset since, IReadOnlyCollection<Guid> builds);
+    /// <summary>A person's builds, newest first.</summary>
+    Task<IReadOnlyList<FirmwareBuild>> OfOwner(Guid ownerId);
+    /// <summary>All of a person's (their account is deleted).</summary>
+    Task RemoveAllOf(Guid ownerId);
+    /// <summary>Of these keys, the ones a build has.</summary>
+    Task<IReadOnlySet<string>> KeysNamed(IReadOnlyCollection<string> keys);
 }
 
 /// <summary>The firmware sent over the air (FirmwareUpdate): a row per update, which firmware went to which controller.</summary>
@@ -300,6 +333,12 @@ public interface IFirmwareUpdates
     Task Save(FirmwareUpdate update);
     /// <summary>A controller's last update; null when it had none.</summary>
     Task<FirmwareUpdate?> LastOf(Guid thingId);
+    /// <summary>The builds of the updates waiting for their controller or going to it now: their firmware is still wanted.</summary>
+    Task<IReadOnlyList<Guid>> Going();
+    /// <summary>A person's updates, newest first.</summary>
+    Task<IReadOnlyList<FirmwareUpdate>> OfOwner(Guid ownerId);
+    /// <summary>All of a person's (their account is deleted).</summary>
+    Task RemoveAllOf(Guid ownerId);
 }
 
 /// <summary>
@@ -316,6 +355,8 @@ public interface IFirmwareBuilder
     /// sources stand now. The screens are kept under the key, for the build.
     /// </summary>
     FirmwareInputs Take(string chip, string screens);
+    /// <summary>A waiting build's inputs as the sources stand now, with the screens it was asked with; null when they are not kept.</summary>
+    FirmwareInputs? Again(FirmwareBuild build);
     /// <summary>The app's bytes of the firmware built with this key, or null when there is none.</summary>
     long? Kept(string key);
     /// <summary>Builds the build's key, saying every line in its log. Throws only when the server stops.</summary>
@@ -328,4 +369,11 @@ public interface IFirmwareBuilder
     Task<byte[]?> Read(string key, string name);
     /// <summary>A build's log from that byte on: whole lines, at most max bytes of them.</summary>
     BuildLogPart Log(Guid buildId, long from, int max);
+    /// <summary>
+    /// What nobody wants any more goes: a built firmware and its screens, of a key not kept, last written before then, and the
+    /// logs last written before then. How many went.
+    /// </summary>
+    int Forget(IReadOnlySet<string> keep, DateTimeOffset before);
+    /// <summary>A deleted account's: the logs of these builds, and the firmware and the screens of these keys. How many went.</summary>
+    int Wipe(IReadOnlyCollection<Guid> builds, IReadOnlyCollection<string> keys);
 }
